@@ -15,121 +15,244 @@ def reflexive(+n: Nat) -> {Nat.is_eq(n, n) == True{} : Bool}:
 def comparison(+n: Nat) -> {True{} == Nat.is_eq(n, n) : Bool}:
   Equal.sym(Bool, Nat.is_eq(n, n), True{}, reflexive(n))
 
-def L.off_preempts_publish(c, h, t, n, ticket, rest, shown):
-  -s = {P.Active{P.Choice{True{}, shown, True{}}, P.Access{True{}, 1n+c}, P.Binding{1n+h, 0n}, P.Work{n, P.Entry{ticket, P.Current{}} <> rest, False{}}} : P.Session}
-  %comparison(c) : {L.command(P.step(L.after(P.request(_, s, False{})), P.TrackChanged{1n+h, 1n+t})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  -muted = {P.Active{P.Choice{False{}, shown, False{}}, P.Access{True{}, 1n+c}, P.Binding{1n+h, 0n}, P.Work{n, P.Entry{ticket, P.Obsolete{}} <> P.invalidate(rest), True{}}} : P.Session}
-  %comparison(h) : {L.command(P.change_track(_, muted, 1n+t)) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
+def L.off_preempts_publish(t):
   {==}
 
-def reconcile_reports(c: P.Choice, yes: Bool, control: Nat, b: P.Binding, n: Nat, rest: +List<P.Entry>, owed: Bool) -> {L.reporting(L.after(P.reconcile(P.Active{c, P.Access{yes, control}, b, P.Work{n, rest, owed}}))) == (c, yes && P.confirmed_of(c)) : P.Choice & Bool}:
-  match rest owed:
-    case Nil{} False{}:
-      {==}
-    case Nil{} True{}:
-      {==}
-    case Con{_, _} _:
-      {==}
-
-def L.stale_keeps_reporting(c, eligible, control, b, n, entries, owed, id, rest, outcome, found):
-  -s = {P.Active{c, P.Access{eligible, control}, b, P.Work{n, entries, owed}} : P.Session}
-  %Equal.sym(P.Removal, P.remove_entry(entries, id), P.Removal{Some{P.Obsolete{}}, rest}, found) : {L.reporting(L.after(P.settle(_, s, outcome))) == L.reporting(P.Live{s}) : P.Choice & Bool}
-  reconcile_reports(c, eligible, control, b, n, rest, owed || P.may_disagree(outcome, P.allows(c, P.Access{eligible, control})))
-
-def L.stale_control_is_inert(c, current, retired, b, work, enabled, different):
-  -s = {P.Active{c, P.Access{True{}, current}, b, work} : P.Session}
-  %Equal.sym(Bool, Nat.is_eq(current, retired), False{}, different) : {P.request(_, s, enabled) == P.idle(s) : P.Transition}
-  {==}
-
-def L.ended_is_inert(event):
-  {==}
-
-def L.known_track_preempts_enable(c, h, t, n, ticket, rest, shown):
-  -s = {P.Active{P.Choice{True{}, shown, True{}}, P.Access{True{}, 1n+c}, P.Binding{1n+h, 1n+t}, P.Work{n, P.Entry{ticket, P.Current{}} <> rest, False{}}} : P.Session}
-  %comparison(c) : {L.command(P.request(_, s, False{})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  {==}
-
-def reconcile_intent(intent: Bool, confirmed: Bool, admitted: Bool, a: P.Access, b: P.Binding, n: Nat, entries: +List<P.Entry>, owed: Bool) -> {P.intent_of(L.choice(L.after(P.reconcile(P.Active{P.Choice{intent, confirmed, admitted}, a, b, P.Work{n, entries, owed}})))) == intent : Bool}:
-  match entries owed:
-    case Nil{} False{}:
-      {==}
-    case Nil{} True{}:
-      {==}
-    case Con{_, _} _:
+def L.denied_arrival_preempts_all_pending_writes(intent, eligible, epoch, rev, h, prior, t, inc, slot, f, n, pending, owed, denied, different):
+  match f:
+    case P.Feedback{shown, confidence}:
+      -d = {P.Decision{intent, rev} : P.Decision}
+      -a = {P.Access{eligible, epoch} : P.Access}
+      -s = {P.Active{d, a, P.Binding{1n+h, prior, inc, slot}, P.Feedback{shown, confidence}, P.Work{n, pending, owed}} : P.Session}
+      -cmd = {P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
+      %comparison(h) : {L.command(P.change_track(_, s, 1n+t)) == cmd : P.Command}
+      %Equal.sym(Bool, Nat.is_eq(prior, 1n+t), False{}, different) : {L.command(Bool.pick(P.Transition, _, P.same_track(s), P.different_track(s, 1n+t))) == cmd : P.Command}
+      -allowed = P.permission(intent) && eligible
+      -due = owed || P.awaiting(slot) || (allowed && P.present(prior) && Bool.not(P.empty(pending)))
+      -next = {P.Active{d, a, P.Binding{1n+h, 1n+t, 1n+inc, P.CurrentTrack{}}, P.Feedback{shown, None{}}, P.Work{n, pending, due}} : P.Session}
+      %Equal.sym(Bool, allowed, False{}, denied) : {L.command(P.arrived(_, next, due)) == cmd : P.Command}
       {==}
 
-def L.preserve_intent_when_forced(intent, shown, admitted, control, handler, track, issued, entries, owed):
-  match handler track:
-    case 0n _:
+def L.first_snapshot_is_protected_once():
+  {==}
+
+def L.initial_announced_snapshot_receives_off():
+  {==}
+
+def L.known_track_preempts_enable():
+  {==}
+
+def L.current_protective_mute_reports_off(t):
+  -entry = {P.Write{4n, 3n, 1n, 1n, 2n+t, 2n, False{}} : P.Write}
+  -s = {P.Active{P.Decision{P.Off{}, 3n}, P.Access{True{}, 1n}, P.Binding{1n, 2n+t, 2n, P.CurrentTrack{}}, P.Feedback{True{}, None{}}, P.Work{4n, Nil{}, False{}}} : P.Session}
+  %comparison(t) : {L.effect(P.receipt(Bool.pick(P.Authority, _ && True{}, P.Here{}, P.Obsolete{}), entry, P.Observed{False{}}, s)) == L.Effect{False{}, False{}, P.Idle{}} : L.Effect}
+  {==}
+
+def L.previous_protection_cannot_report(outcome):
+  {==}
+
+def L.current_protection_reports_after_older_receipt(outcome):
+  match outcome:
+    case P.Observed{True{}}:
       {==}
-    case 1n+h 0n:
-      reconcile_intent(intent, False{}, intent, P.Access{True{}, 2n+control}, P.Binding{1n+h, 0n}, issued, P.invalidate(P.invalidate(entries)), Bool.xor(intent, False{}))
-    case 1n+h 1n+t:
+    case P.Observed{False{}}:
+      {==}
+    case P.Published{_, _}:
+      {==}
+    case P.Unknown{}:
       {==}
 
-def L.fresh_on_after_drain(c, handler, track, issued):
-  -b = {P.Binding{1n+handler, 1n+track} : P.Binding}
-  -s = {P.Active{P.Choice{False{}, False{}, False{}}, P.Access{True{}, 1n+c}, b, P.Work{issued, Nil{}, False{}}} : P.Session}
-  %comparison(c) : {L.reporting(L.after(P.step(L.after(P.request(_, s, True{})), P.Settled{1n+issued, P.Observed{True{}}}))) == (P.Choice{True{}, True{}, True{}}, True{}) : P.Choice & Bool}
-  -pending = {P.Active{P.Choice{True{}, False{}, True{}}, P.Access{True{}, 1n+c}, b, P.Work{1n+issued, [P.Entry{1n+issued, P.Current{}}], False{}}} : P.Session}
-  %comparison(issued) : {L.reporting(L.after(P.settle(Bool.pick(P.Removal, _, P.Removal{Some{P.Current{}}, Nil{}}, P.Removal{None{}, [P.Entry{1n+issued, P.Current{}}]}), pending, P.Observed{True{}}))) == (P.Choice{True{}, True{}, True{}}, True{}) : P.Choice & Bool}
+def L.older_matching_mute_repairs_current_refusal():
   {==}
 
-def L.refusal_denies_arrival(c, h, t, n, id, shown):
-  -s = {P.Active{P.Choice{True{}, shown, True{}}, P.Access{True{}, c}, P.Binding{1n+h, 0n}, P.Work{n, [P.Entry{id, P.Current{}}], False{}}} : P.Session}
-  %comparison(id) : {L.command(P.step(L.after(P.settle(Bool.pick(P.Removal, _, P.Removal{Some{P.Current{}}, Nil{}}, P.Removal{None{}, [P.Entry{id, P.Current{}}]}), s, P.Observed{False{}})), P.TrackChanged{1n+h, 1n+t})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  -refused = {P.Active{P.Choice{True{}, False{}, False{}}, P.Access{True{}, c}, P.Binding{1n+h, 0n}, P.Work{n, Nil{}, False{}}} : P.Session}
-  %comparison(h) : {L.command(P.change_track(_, refused, 1n+t)) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  {==}
-
-def L.refused_protection_stays_off(c, h, t, n, id, shown):
-  -s = {P.Active{P.Choice{True{}, shown, False{}}, P.Access{True{}, c}, P.Binding{1n+h, 1n+t}, P.Work{n, [P.Entry{id, P.Protection{}}], False{}}} : P.Session}
-  %comparison(id) : {L.command(P.settle(Bool.pick(P.Removal, _, P.Removal{Some{P.Protection{}}, Nil{}}, P.Removal{None{}, [P.Entry{id, P.Protection{}}]}), s, P.Observed{False{}})) == P.Idle{} : P.Command}
-  {==}
-
-def L.missing_ticket_is_inert(c, a, b, n, entries, owed, ticket, outcome, rest, absent):
-  -s = {P.Active{c, a, b, P.Work{n, entries, owed}} : P.Session}
-  %Equal.sym(P.Removal, P.remove_entry(entries, ticket), P.Removal{None{}, rest}, absent) : {P.settle(_, s, outcome) == P.idle(s) : P.Transition}
-  {==}
-
-def L.retired_track_is_inert(c, a, current, retired, prior, track, w, different):
-  -s = {P.Active{c, a, P.Binding{current, prior}, w} : P.Session}
-  %Equal.sym(Bool, Nat.is_eq(current, retired), False{}, different) : {P.change_track(_, s, track) == P.idle(s) : P.Transition}
-  {==}
-
-def L.publish_first(track, publish_outcome, mute_outcome):
-  {==}
-
-def L.mute_first(track, publish_outcome, mute_outcome):
-  {==}
-
-def L.unknown_stale_repairs_off(control, h, t, n, id):
-  -s = {P.Active{P.Choice{False{}, False{}, False{}}, P.Access{True{}, control}, P.Binding{1n+h, 1n+t}, P.Work{n, [P.Entry{id, P.Obsolete{}}], False{}}} : P.Session}
-  %comparison(id) : {L.command(P.settle(Bool.pick(P.Removal, _, P.Removal{Some{P.Obsolete{}}, Nil{}}, P.Removal{None{}, [P.Entry{id, P.Obsolete{}}]}), s, P.Unknown{})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  {==}
-
-def L.off_refusal_reports_on_but_denies_arrival(control, h, t, n, id):
-  -s = {P.Active{P.Choice{False{}, False{}, False{}}, P.Access{True{}, control}, P.Binding{1n+h, 1n+t}, P.Work{n, [P.Entry{id, P.Current{}}], False{}}} : P.Session}
-  %comparison(id) : {L.reporting(L.after(P.settle(Bool.pick(P.Removal, _, P.Removal{Some{P.Current{}}, Nil{}}, P.Removal{None{}, [P.Entry{id, P.Current{}}]}), s, P.Observed{True{}}))) == (P.Choice{False{}, True{}, False{}}, True{}) : P.Choice & Bool}
-  {==}
-
-def L.forced_policy_mutes_arrival(c, control, h, prior, t, n, entries, owed):
-  -s = {P.Active{c, P.Access{False{}, control}, P.Binding{1n+h, prior}, P.Work{n, entries, owed}} : P.Session}
-  %comparison(h) : {L.command(P.change_track(_, s, 1n+t)) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  {==}
-
-def no_permission(eligible: Bool) -> {False{} == (eligible && False{}) : Bool}:
-  match eligible:
+def L.repair_after_refusal_runs_once(value):
+  match value:
     case True{}:
       {==}
     case False{}:
       {==}
 
-def L.off_mutes_any_arrival(shown, admitted, eligible, control, h, prior, t, n, entries, owed):
-  -c = {P.Choice{False{}, shown, admitted} : P.Choice}
-  -a = {P.Access{eligible, control} : P.Access}
-  -w = {P.Work{n, entries, owed} : P.Work}
-  -s = {P.Active{c, a, P.Binding{1n+h, prior}, w} : P.Session}
-  %comparison(h) : {L.command(P.change_track(_, s, 1n+t)) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-  %no_permission(eligible) : {L.command(P.arrived(_, P.Active{c, a, P.Binding{1n+h, 1n+t}, w})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
+def L.replaced_enable_needs_current_track(outcome):
+  {==}
+
+def L.returned_to_same_wrapper_needs_new_incarnation(outcome):
+  {==}
+
+def L.replaced_publication_cannot_confirm(outcome):
+  {==}
+
+def L.current_unknown_publication_protects_known_track(t):
+  {==}
+
+def L.current_unknown_track_enable_protects_known_track():
+  {==}
+
+def L.unknown_protection_waits_for_new_event():
+  {==}
+
+def L.explicit_off_after_unknown_protection_retries():
+  {==}
+
+def L.first_arrival_uses_returned_publication(value):
+  match value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.mismatched_return_needs_current_track(t, value):
+  {==}
+
+def L.early_receipt_waits_for_identity(value):
+  {==}
+
+def L.matching_notification_consumes_receipt(value):
+  match value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.different_notification_repairs_early_receipt(t, value):
+  {==}
+
+def L.off_can_control_unannounced_returned_track(value):
+  {==}
+
+def L.publish_first(t, publication, mute):
+  {==}
+
+def L.mute_first(t, publication, mute):
+  {==}
+
+def L.held_enable_cannot_report_while_off(outcome):
+  {==}
+
+def L.unknown_stale_enable_repairs_off_after_drain(t):
+  -entry = {P.Write{2n, 3n, 1n, 1n, 1n+t, 1n, False{}} : P.Write}
+  -old = {P.Write{1n, 2n, 1n, 1n, 0n, 0n, True{}} : P.Write}
+  -s = {P.Active{P.Decision{P.Off{}, 3n}, P.Access{True{}, 1n}, P.Binding{1n, 1n+t, 1n, P.CurrentTrack{}}, P.Feedback{False{}, None{}}, P.Work{2n, [old], True{}}} : P.Session}
+  %comparison(t) : {L.effect(L.settle(L.after(P.receipt(Bool.pick(P.Authority, _ && True{}, P.Here{}, P.Obsolete{}), entry, P.Observed{False{}}, s)), 1n, P.Unknown{})) == L.Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n+t, False{}}} : L.Effect}
+  {==}
+
+def L.fresh_on_after_drain(first, second):
+  {==}
+
+def L.refused_on_denies_arrival_without_retry(t):
+  {==}
+
+def L.refused_off_reports_on_without_capture_permission():
+  {==}
+
+def L.refused_protection_waits_for_new_event(value):
+  match value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.pending_lobby_off_excludes_join():
+  {==}
+
+def L.stable_on_uses_issued_join_seed(t):
+  match t:
+    case 0n:
+      {==}
+    case 1n+_:
+      {==}
+
+def L.pending_on_hands_off_once():
+  {==}
+
+def L.superseded_lobby_receipt_is_inert(outcome):
+  {==}
+
+def L.newer_off_controls_track_from_issued_on_seed(t):
+  {==}
+
+def L.newer_on_reconciles_issued_off_seed():
+  {==}
+
+def L.duplicate_completion_is_inert(outcome):
+  {==}
+
+def L.stale_control_is_inert(d, epoch, old, b, f, w, enabled, different):
+  -s = {P.Active{d, P.Access{True{}, epoch}, b, f, w} : P.Session}
+  %Equal.sym(Bool, Nat.is_eq(epoch, old), False{}, different) : {P.request(_, s, enabled) == P.idle(s) : P.Transition}
+  {==}
+
+def L.retired_track_is_inert(d, a, h, old, prior, inc, slot, f, w, t, different):
+  -s = {P.Active{d, a, P.Binding{h, prior, inc, slot}, f, w} : P.Session}
+  %Equal.sym(Bool, Nat.is_eq(h, old), False{}, different) : {P.change_track(_, s, t) == P.idle(s) : P.Transition}
+  {==}
+
+def L.missing_ticket_is_inert(d, a, b, f, n, entries, owed, ticket, outcome, rest, absent):
+  -s = {P.Active{d, a, b, f, P.Work{n, entries, owed}} : P.Session}
+  %Equal.sym(P.Removal, P.remove_entry(entries, ticket), P.Removal{None{}, rest}, absent) : {P.settle(_, outcome, s) == P.idle(s) : P.Transition}
+  {==}
+
+def apply_preserves_reporting(+target: Bool, +d: P.Decision, +a: P.Access, b: P.Binding, +f: P.Feedback, n: Nat) -> {L.reporting(L.after(P.apply(target, P.Active{d, a, b, f, P.Work{n, Nil{}, False{}}}, False{}))) == L.Reporting{d, a, f} : L.Reporting}:
+  match target d a b:
+    case True{} P.Decision{_, _} P.Access{_, _} P.Binding{_, _, _, _}:
+      {==}
+    case False{} P.Decision{_, _} P.Access{_, _} P.Binding{0n, _, _, _}:
+      {==}
+    case False{} P.Decision{_, _} P.Access{_, _} P.Binding{1n+_, 0n, _, _}:
+      {==}
+    case False{} P.Decision{_, _} P.Access{_, _} P.Binding{1n+_, 1n+_, _, _}:
+      {==}
+
+def drain_preserves_reporting(+d: P.Decision, +a: P.Access, b: P.Binding, +f: P.Feedback, n: Nat, pending: +List<P.Write>, due: Bool) -> {L.reporting(L.after(P.drain(P.Active{d, a, b, f, P.Work{n, pending, due}}))) == L.Reporting{d, a, f} : L.Reporting}:
+  match d a pending due:
+    case P.Decision{intent, rev} P.Access{eligible, epoch} Nil{} True{}:
+      apply_preserves_reporting(P.permission(intent) && eligible, P.Decision{intent, rev}, P.Access{eligible, epoch}, b, f, n)
+    case P.Decision{_, _} P.Access{_, _} Nil{} False{}:
+      {==}
+    case P.Decision{_, _} P.Access{_, _} Con{_, _} _:
+      {==}
+
+def obsolete_preserves_reporting(+write: P.Write, +d: P.Decision, +a: P.Access, +b: P.Binding, +f: P.Feedback, n: Nat, +pending: +List<P.Write>, owed: Bool, outcome: P.Outcome) -> {L.reporting(L.after(P.obsolete(write, outcome, P.Active{d, a, b, f, P.Work{n, pending, owed}}))) == L.Reporting{d, a, f} : L.Reporting}:
+  match write d a:
+    case P.Write{_, _, _, _, _, _, enabled} P.Decision{intent, rev} P.Access{eligible, epoch}:
+      +target = P.permission(intent) && eligible
+      unknown = P.empty(pending) && P.needs_write(b, f, target)
+      due = owed || Bool.xor(enabled, target) || Bool.not(P.agrees(outcome, target)) || unknown
+      drain_preserves_reporting(P.Decision{intent, rev}, P.Access{eligible, epoch}, b, f, n, pending, due)
+
+def L.stale_keeps_reporting(d, a, b, f, n, entries, owed, ticket, outcome, rest, write, found, stale):
+  -s = {P.Active{d, a, b, f, P.Work{n, entries, owed}} : P.Session}
+  -next = {P.Active{d, a, b, f, P.Work{n, rest, owed}} : P.Session}
+  %Equal.sym(P.Removal, P.remove_entry(entries, ticket), P.Removal{Some{write}, rest}, found) : {L.reporting(L.after(P.settle(_, outcome, s))) == L.Reporting{d, a, f} : L.Reporting}
+  %Equal.sym(P.Authority, P.authority(write, s), P.Obsolete{}, stale) : {L.reporting(L.after(P.receipt(_, write, outcome, next))) == L.Reporting{d, a, f} : L.Reporting}
+  obsolete_preserves_reporting(write, d, a, b, f, n, rest, owed, outcome)
+
+def drain_keeps_intent(+d: P.Decision, +a: P.Access, +b: P.Binding, +f: P.Feedback, +n: Nat, +pending: +List<P.Write>, +due: Bool) -> {L.intent(L.after(P.drain(P.Active{d, a, b, f, P.Work{n, pending, due}}))) == L.report_intent(L.Reporting{d, a, f}) : Bool}:
+  -s = {P.Active{d, a, b, f, P.Work{n, pending, due}} : P.Session}
+  %Equal.sym(L.Reporting, L.reporting(L.after(P.drain(s))), L.Reporting{d, a, f}, drain_preserves_reporting(d, a, b, f, n, pending, due)) : {L.report_intent(_) == L.report_intent(L.Reporting{d, a, f}) : Bool}
+  {==}
+
+def L.preserve_intent_when_forced(decision, rev, epoch, b, f, w):
+  match decision b w:
+    case P.Off{} P.Binding{0n, _, _, _} P.Work{_, _, _}:
+      {==}
+    case P.On{_} P.Binding{0n, _, _, _} P.Work{_, _, _}:
+      {==}
+    case P.Off{} P.Binding{1n+_, 1n+_, _, _} P.Work{_, _, _}:
+      {==}
+    case P.On{_} P.Binding{1n+_, 1n+_, _, _} P.Work{_, _, _}:
+      {==}
+    case P.Off{} P.Binding{1n+h, 0n, inc, slot} P.Work{n, +pending, owed}:
+      due = owed || Bool.not(P.empty(pending)) || False{} || False{} || False{}
+      drain_keeps_intent(P.Decision{P.Off{}, 2n+rev}, P.Access{True{}, 2n+epoch}, P.Binding{1n+h, 0n, inc, P.retire_receipt(P.retire_receipt(slot))}, P.Feedback{False{}, None{}}, n, pending, due)
+    case P.On{_} P.Binding{1n+h, 0n, inc, slot} P.Work{n, +pending, owed}:
+      due = owed || Bool.not(P.empty(pending)) || True{} || False{} || False{}
+      drain_keeps_intent(P.Decision{P.On{True{}}, 2n+rev}, P.Access{True{}, 2n+epoch}, P.Binding{1n+h, 0n, inc, P.retire_receipt(P.retire_receipt(slot))}, P.Feedback{False{}, None{}}, n, pending, due)
+
+def L.restoration_retries_an_uncertain_known_off():
+  {==}
+
+def L.obsolete_completion_after_restoration_cannot_report(outcome):
+  {==}
+
+def L.ended_is_inert(event):
   {==}

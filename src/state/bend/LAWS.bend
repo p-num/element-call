@@ -12,211 +12,354 @@ def command(result: P.Transition) -> P.Command:
   P.Transition{_, cmd, _} = result
   cmd
 
-def choice(state: P.State) -> P.Choice:
+def advance(state: P.State, event: P.MuteEvent) -> P.State:
+  after(P.step(state, event))
+
+def shown_view(v: P.View) -> Bool:
+  P.View{enabled, _, _, _} = v
+  enabled
+
+def shown(state: P.State) -> Bool:
+  shown_view(P.view(state))
+
+def join_view(v: P.View) -> P.JoinDecision:
+  P.View{_, _, _, join} = v
+  join
+
+def seed(state: P.State) -> P.JoinDecision:
+  join_view(P.view(state))
+
+def publish_decision(j: P.JoinDecision) -> Bool:
+  P.JoinDecision{_, publish} = j
+  publish
+
+def will_publish(state: P.State) -> Bool:
+  publish_decision(seed(state))
+
+def admitted(state: P.State) -> Bool:
   match state:
     case P.Ended{}:
-      P.Choice{False{}, False{}, False{}}
-    case P.Live{P.Active{c, _, _, _}}:
-      c
+      False{}
+    case P.Live{P.Active{P.Decision{intent, _}, P.Access{eligible, _}, _, _, _}}:
+      P.permission(intent) && eligible
 
-def publishing(control: Nat, handler: Nat, issued: Nat, publish: Nat, rest: +List<P.Entry>, confirmed: Bool) -> P.State:
-  P.Live{P.Active{P.Choice{True{}, confirmed, True{}}, P.Access{True{}, control}, P.Binding{handler, 0n}, P.Work{issued, P.Entry{publish, P.Current{}} <> rest, False{}}}}
+type Effect is Data:
+  Effect{shown: Bool, admitted: Bool, command: P.Command}
 
-def off_then_arrival(s: P.State, control: Nat, handler: Nat, track: Nat) -> P.Command:
-  command(P.step(after(P.step(s, P.Set{control, False{}})), P.TrackChanged{handler, track}))
+def effect(+result: P.Transition) -> Effect:
+  Effect{shown(after(result)), admitted(after(result)), command(result)}
+
+type Reporting is Data:
+  Reporting{decision: P.Decision, access: P.Access, feedback: P.Feedback}
+
+def reporting(state: P.State) -> Reporting:
+  match state:
+    case P.Ended{}:
+      Reporting{P.Decision{P.Off{}, 0n}, P.Access{False{}, 0n}, P.Feedback{False{}, None{}}}
+    case P.Live{P.Active{d, a, _, f, _}}:
+      Reporting{d, a, f}
+
+def open_lobby(initially_on: Bool) -> P.State:
+  advance(P.initial(initially_on), P.Eligibility{True{}, False{}})
+
+def attach(+s: P.State, track: Nat) -> P.Transition:
+  P.step(s, P.Attach{1n, track, Some{seed(s)}})
+
+def joined(initially_on: Bool) -> P.State:
+  after(attach(open_lobby(initially_on), 0n))
+
+def set(s: P.State, enabled: Bool) -> P.State:
+  advance(s, P.Set{1n, enabled})
+
+def track(s: P.State, id: Nat) -> P.State:
+  advance(s, P.TrackChanged{1n, id})
+
+def settle(s: P.State, id: Nat, outcome: P.Outcome) -> P.Transition:
+  P.step(s, P.Settled{id, outcome})
+
+def publishing() -> P.State:
+  set(joined(False{}), True{})
+
+def protective_mute(track_id: Nat) -> P.Transition:
+  P.step(set(publishing(), False{}), P.TrackChanged{1n, track_id})
 
 law off_preempts_publish:
-  for +c: Nat
-  for +h: Nat
   for +t: Nat
-  for +n: Nat
-  for ticket: Nat
-  for rest: +List<P.Entry>
-  for shown: Bool
-  {off_then_arrival(publishing(1n+c, 1n+h, n, ticket, rest, shown), 1n+c, 1n+h, 1n+t) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
+  {effect(protective_mute(1n+t)) == Effect{False{}, False{}, P.SetTrack{2n, 1n, 1n+t, False{}}} : Effect}
 
-def enabled(view: P.View) -> Bool:
-  P.View{shown, _, _} = view
-  shown
-
-def reporting(+s: P.State) -> P.Choice & Bool:
-  (choice(s), enabled(P.view(s)))
-
-def bound(c: P.Choice, yes: Bool, control: Nat, b: P.Binding, n: Nat, entries: +List<P.Entry>, owed: Bool) -> P.State:
-  P.Live{P.Active{c, P.Access{yes, control}, b, P.Work{n, entries, owed}}}
-
-law stale_keeps_reporting:
-  for +c: P.Choice
+law denied_arrival_preempts_all_pending_writes:
+  for +intent: P.Intent
   for +eligible: Bool
-  for +control: Nat
-  for +b: P.Binding
+  for +epoch: Nat
+  for +rev: Nat
+  for +h: Nat
+  for +prior: Nat
+  for +t: Nat
+  for +inc: Nat
+  for +slot: P.TrackState
+  for +f: P.Feedback
   for +n: Nat
-  for +entries: +List<P.Entry>
+  for +pending: +List<P.Write>
   for +owed: Bool
-  for +id: Nat
-  for +rest: +List<P.Entry>
-  for +outcome: P.Outcome
-  for found: {P.remove_entry(entries, id) == P.Removal{Some{P.Obsolete{}}, rest} : P.Removal}
-  {reporting(after(P.step(bound(c, eligible, control, b, n, entries, owed), P.Settled{id, outcome}))) == reporting(bound(c, eligible, control, b, n, entries, owed)) : P.Choice & Bool}
+  for denied: {P.permission(intent) && eligible == False{} : Bool}
+  for different: {Nat.is_eq(prior, 1n+t) == False{} : Bool}
+  {command(P.step(P.Live{P.Active{P.Decision{intent, rev}, P.Access{eligible, epoch}, P.Binding{1n+h, prior, inc, slot}, f, P.Work{n, pending, owed}}}, P.TrackChanged{1n+h, 1n+t})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
+
+def off_on_known_track() -> P.State:
+  after(settle(track(joined(False{}), 1n), 1n, P.Observed{False{}}))
+
+def enabling_track() -> P.State:
+  set(off_on_known_track(), True{})
+
+def enabled_track() -> P.State:
+  after(settle(enabling_track(), 2n, P.Observed{True{}}))
+
+def refused_off() -> P.State:
+  after(settle(set(enabled_track(), False{}), 3n, P.Observed{True{}}))
+
+law first_snapshot_is_protected_once:
+  {command(P.step(track(after(attach(open_lobby(False{}), 1n)), 1n), P.TrackChanged{1n, 1n})) == P.Idle{} : P.Command}
+
+law initial_announced_snapshot_receives_off:
+  {command(P.step(after(attach(open_lobby(False{}), 1n)), P.TrackChanged{1n, 1n})) == P.SetTrack{1n, 1n, 1n, False{}} : P.Command}
+
+law known_track_preempts_enable:
+  {effect(P.step(enabling_track(), P.Set{1n, False{}})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n, False{}}} : Effect}
+
+law current_protective_mute_reports_off:
+  for t: Nat
+  {effect(settle(track(refused_off(), 2n+t), 4n, P.Observed{False{}})) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+def protective_replacements() -> P.State:
+  track(track(refused_off(), 2n), 3n)
+
+law previous_protection_cannot_report:
+  for outcome: P.Outcome
+  {effect(settle(protective_replacements(), 4n, outcome)) == Effect{True{}, False{}, P.Idle{}} : Effect}
+
+law current_protection_reports_after_older_receipt:
+  for outcome: P.Outcome
+  {shown(after(settle(after(settle(protective_replacements(), 4n, outcome)), 5n, P.Observed{False{}}))) == False{} : Bool}
+
+def refused_with_older_mute_pending() -> P.State:
+  after(settle(protective_replacements(), 5n, P.Observed{True{}}))
+
+law older_matching_mute_repairs_current_refusal:
+  {effect(settle(refused_with_older_mute_pending(), 4n, P.Observed{False{}})) == Effect{True{}, False{}, P.SetTrack{6n, 1n, 3n, False{}}} : Effect}
+
+law repair_after_refusal_runs_once:
+  for +value: Bool
+  {effect(settle(after(settle(refused_with_older_mute_pending(), 4n, P.Observed{False{}})), 6n, P.Observed{value})) == Effect{value, False{}, P.Idle{}} : Effect}
+
+law replaced_enable_needs_current_track:
+  for outcome: P.Outcome
+  {effect(settle(track(enabling_track(), 2n), 2n, outcome)) == Effect{False{}, True{}, P.SetTrack{3n, 1n, 2n, True{}}} : Effect}
+
+law returned_to_same_wrapper_needs_new_incarnation:
+  for outcome: P.Outcome
+  {effect(settle(track(track(enabling_track(), 2n), 1n), 2n, outcome)) == Effect{False{}, True{}, P.SetTrack{3n, 1n, 1n, True{}}} : Effect}
+
+law replaced_publication_cannot_confirm:
+  for outcome: P.Outcome
+  {effect(settle(track(track(publishing(), 1n), 2n), 1n, outcome)) == Effect{False{}, True{}, P.SetTrack{2n, 1n, 2n, True{}}} : Effect}
+
+def unknown_after_arrival(t: Nat) -> P.Transition:
+  settle(track(publishing(), t), 1n, P.Unknown{})
+
+law current_unknown_publication_protects_known_track:
+  for +t: Nat
+  {effect(unknown_after_arrival(1n+t)) == Effect{False{}, False{}, P.SetTrack{2n, 1n, 1n+t, False{}}} : Effect}
+
+law current_unknown_track_enable_protects_known_track:
+  {effect(settle(enabling_track(), 2n, P.Unknown{})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n, False{}}} : Effect}
+
+law unknown_protection_waits_for_new_event:
+  {effect(settle(after(unknown_after_arrival(1n)), 2n, P.Unknown{})) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law explicit_off_after_unknown_protection_retries:
+  {effect(P.step(after(settle(after(unknown_after_arrival(1n)), 2n, P.Unknown{})), P.Set{1n, False{}})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n, False{}}} : Effect}
+
+law first_arrival_uses_returned_publication:
+  for +value: Bool
+  {effect(settle(track(publishing(), 1n), 1n, P.Published{1n, value})) == Effect{value, value, P.Idle{}} : Effect}
+
+law mismatched_return_needs_current_track:
+  for +t: Nat
+  for value: Bool
+  {effect(settle(track(publishing(), 2n+t), 1n, P.Published{1n, value})) == Effect{False{}, True{}, P.SetTrack{2n, 1n, 2n+t, True{}}} : Effect}
+
+def returned_before_notification(value: Bool) -> P.Transition:
+  settle(publishing(), 1n, P.Published{1n, value})
+
+law early_receipt_waits_for_identity:
+  for value: Bool
+  {effect(returned_before_notification(value)) == Effect{False{}, True{}, P.Idle{}} : Effect}
+
+law matching_notification_consumes_receipt:
+  for +value: Bool
+  {effect(P.step(after(returned_before_notification(value)), P.TrackChanged{1n, 1n})) == Effect{value, value, P.Idle{}} : Effect}
+
+law different_notification_repairs_early_receipt:
+  for +t: Nat
+  for value: Bool
+  {effect(P.step(after(returned_before_notification(value)), P.TrackChanged{1n, 2n+t})) == Effect{False{}, True{}, P.SetTrack{2n, 1n, 2n+t, True{}}} : Effect}
+
+law off_can_control_unannounced_returned_track:
+  for value: Bool
+  {effect(P.step(after(returned_before_notification(value)), P.Set{1n, False{}})) == Effect{False{}, False{}, P.SetTrack{2n, 1n, 1n, False{}}} : Effect}
+
+def overlap(t: Nat) -> P.State:
+  set(after(protective_mute(t)), True{})
+
+def drain_order(s: P.State, first: Nat, o1: P.Outcome, second: Nat, o2: P.Outcome) -> Effect & Effect:
+  +result = settle(s, first, o1)
+  (effect(result), effect(settle(after(result), second, o2)))
+
+law publish_first:
+  for +t: Nat
+  for publication: P.Outcome
+  for mute: P.Outcome
+  {drain_order(overlap(1n+t), 1n, publication, 2n, mute) == (Effect{False{}, True{}, P.Idle{}}, Effect{False{}, True{}, P.SetTrack{3n, 1n, 1n+t, True{}}}) : Effect & Effect}
+
+law mute_first:
+  for +t: Nat
+  for publication: P.Outcome
+  for mute: P.Outcome
+  {drain_order(overlap(1n+t), 2n, mute, 1n, publication) == (Effect{False{}, True{}, P.Idle{}}, Effect{False{}, True{}, P.SetTrack{3n, 1n, 1n+t, True{}}}) : Effect & Effect}
+
+law held_enable_cannot_report_while_off:
+  for outcome: P.Outcome
+  {effect(settle(after(protective_mute(1n)), 1n, outcome)) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law unknown_stale_enable_repairs_off_after_drain:
+  for +t: Nat
+  {effect(settle(after(settle(after(protective_mute(1n+t)), 2n, P.Observed{False{}})), 1n, P.Unknown{})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n+t, False{}}} : Effect}
+
+law fresh_on_after_drain:
+  for first: P.Outcome
+  for second: P.Outcome
+  {effect(settle(after(settle(after(settle(overlap(1n), 1n, first)), 2n, second)), 3n, P.Observed{True{}})) == Effect{True{}, True{}, P.Idle{}} : Effect}
+
+law refused_on_denies_arrival_without_retry:
+  for +t: Nat
+  {effect(P.step(after(settle(publishing(), 1n, P.Unknown{})), P.TrackChanged{1n, 1n+t})) == Effect{False{}, False{}, P.SetTrack{2n, 1n, 1n+t, False{}}} : Effect}
+
+law refused_off_reports_on_without_capture_permission:
+  {shown(refused_off()) && Bool.not(admitted(refused_off())) && Bool.not(will_publish(refused_off())) == True{} : Bool}
+
+law refused_protection_waits_for_new_event:
+  for +value: Bool
+  {effect(settle(track(refused_off(), 2n), 4n, P.Observed{value})) == Effect{value, False{}, P.Idle{}} : Effect}
+
+law pending_lobby_off_excludes_join:
+  {shown(set(open_lobby(True{}), False{})) && Bool.not(will_publish(set(open_lobby(True{}), False{}))) == True{} : Bool}
+
+law stable_on_uses_issued_join_seed:
+  for t: Nat
+  {effect(attach(open_lobby(True{}), t)) == Effect{True{}, True{}, P.Idle{}} : Effect}
+
+def lobby_handoff() -> P.Transition:
+  attach(set(open_lobby(False{}), True{}), 0n)
+
+law pending_on_hands_off_once:
+  {effect(lobby_handoff()) == Effect{False{}, True{}, P.PublishOn{2n, 1n}} : Effect}
+
+law superseded_lobby_receipt_is_inert:
+  for outcome: P.Outcome
+  {after(settle(after(lobby_handoff()), 1n, outcome)) == after(lobby_handoff()) : P.State}
+
+law newer_off_controls_track_from_issued_on_seed:
+  for +t: Nat
+  {command(P.step(set(open_lobby(True{}), False{}), P.Attach{1n, 1n+t, Some{seed(open_lobby(True{}))}})) == P.SetTrack{2n, 1n, 1n+t, False{}} : P.Command}
+
+law newer_on_reconciles_issued_off_seed:
+  {command(P.step(after(settle(set(open_lobby(False{}), True{}), 1n, P.Observed{True{}})), P.Attach{1n, 0n, Some{seed(open_lobby(False{}))}})) == P.PublishOn{2n, 1n} : P.Command}
+
+law duplicate_completion_is_inert:
+  for outcome: P.Outcome
+  {after(settle(enabled_track(), 2n, outcome)) == enabled_track() : P.State}
 
 law stale_control_is_inert:
-  for +c: P.Choice
-  for +current: Nat
-  for +retired: Nat
+  for +d: P.Decision
+  for +epoch: Nat
+  for +old: Nat
   for +b: P.Binding
-  for +work: P.Work
+  for +f: P.Feedback
+  for +w: P.Work
   for +enabled: Bool
-  for different: {Nat.is_eq(current, retired) == False{} : Bool}
-  {P.step(P.Live{P.Active{c, P.Access{True{}, current}, b, work}}, P.Set{retired, enabled}) == P.idle(P.Active{c, P.Access{True{}, current}, b, work}) : P.Transition}
+  for different: {Nat.is_eq(epoch, old) == False{} : Bool}
+  {P.step(P.Live{P.Active{d, P.Access{True{}, epoch}, b, f, w}}, P.Set{old, enabled}) == P.idle(P.Active{d, P.Access{True{}, epoch}, b, f, w}) : P.Transition}
+
+law retired_track_is_inert:
+  for +d: P.Decision
+  for +a: P.Access
+  for +h: Nat
+  for +old: Nat
+  for +prior: Nat
+  for +inc: Nat
+  for +slot: P.TrackState
+  for +f: P.Feedback
+  for +w: P.Work
+  for +t: Nat
+  for different: {Nat.is_eq(h, old) == False{} : Bool}
+  {P.step(P.Live{P.Active{d, a, P.Binding{h, prior, inc, slot}, f, w}}, P.TrackChanged{old, t}) == P.idle(P.Active{d, a, P.Binding{h, prior, inc, slot}, f, w}) : P.Transition}
+
+law missing_ticket_is_inert:
+  for +d: P.Decision
+  for +a: P.Access
+  for +b: P.Binding
+  for +f: P.Feedback
+  for +n: Nat
+  for +entries: +List<P.Write>
+  for +owed: Bool
+  for +ticket: Nat
+  for +outcome: P.Outcome
+  for +rest: +List<P.Write>
+  for absent: {P.remove_entry(entries, ticket) == P.Removal{None{}, rest} : P.Removal}
+  {settle(P.Live{P.Active{d, a, b, f, P.Work{n, entries, owed}}}, ticket, outcome) == P.idle(P.Active{d, a, b, f, P.Work{n, entries, owed}}) : P.Transition}
+
+law stale_keeps_reporting:
+  for +d: P.Decision
+  for +a: P.Access
+  for +b: P.Binding
+  for +f: P.Feedback
+  for +n: Nat
+  for +entries: +List<P.Write>
+  for +owed: Bool
+  for +ticket: Nat
+  for +outcome: P.Outcome
+  for +rest: +List<P.Write>
+  for +write: P.Write
+  for found: {P.remove_entry(entries, ticket) == P.Removal{Some{write}, rest} : P.Removal}
+  for stale: {P.authority(write, P.Active{d, a, b, f, P.Work{n, entries, owed}}) == P.Obsolete{} : P.Authority}
+  {reporting(after(settle(P.Live{P.Active{d, a, b, f, P.Work{n, entries, owed}}}, ticket, outcome))) == Reporting{d, a, f} : Reporting}
+
+def report_intent(r: Reporting) -> Bool:
+  Reporting{P.Decision{decision, _}, _, _} = r
+  P.wants_on(decision)
+
+def intent(s: P.State) -> Bool:
+  report_intent(reporting(s))
+
+def forced_round_trip(s: P.State) -> P.State:
+  advance(advance(s, P.Eligibility{True{}, True{}}), P.Eligibility{True{}, False{}})
+
+law preserve_intent_when_forced:
+  for +decision: P.Intent
+  for rev: Nat
+  for epoch: Nat
+  for b: P.Binding
+  for f: P.Feedback
+  for w: P.Work
+  {intent(forced_round_trip(P.Live{P.Active{P.Decision{decision, rev}, P.Access{True{}, epoch}, b, f, w}})) == P.wants_on(decision) : Bool}
+
+law restoration_retries_an_uncertain_known_off:
+  {effect(P.step(after(settle(advance(off_on_known_track(), P.Eligibility{True{}, True{}}), 2n, P.Unknown{})), P.Eligibility{True{}, False{}})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n, False{}}} : Effect}
+
+law obsolete_completion_after_restoration_cannot_report:
+  for outcome: P.Outcome
+  {effect(settle(forced_round_trip(publishing()), 1n, outcome)) == Effect{False{}, True{}, P.PublishOn{2n, 1n}} : Effect}
 
 law ended_is_inert:
   for event: P.MuteEvent
   {P.step(P.Ended{}, event) == P.Transition{P.Ended{}, P.Idle{}, None{}} : P.Transition}
-
-law known_track_preempts_enable:
-  for +c: Nat
-  for +h: Nat
-  for +t: Nat
-  for +n: Nat
-  for ticket: Nat
-  for rest: +List<P.Entry>
-  for shown: Bool
-  {command(P.step(bound(P.Choice{True{}, shown, True{}}, True{}, 1n+c, P.Binding{1n+h, 1n+t}, n, P.Entry{ticket, P.Current{}} <> rest, False{}), P.Set{1n+c, False{}})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-
-def round_trip(s: P.State) -> P.State:
-  after(P.step(after(P.step(s, P.Eligibility{True{}, True{}})), P.Eligibility{True{}, False{}}))
-
-law preserve_intent_when_forced:
-  for +intent: Bool
-  for shown: Bool
-  for admitted: Bool
-  for control: Nat
-  for handler: Nat
-  for track: Nat
-  for issued: Nat
-  for entries: +List<P.Entry>
-  for owed: Bool
-  {P.intent_of(choice(round_trip(bound(P.Choice{intent, shown, admitted}, True{}, control, P.Binding{handler, track}, issued, entries, owed)))) == intent : Bool}
-
-def off_and_idle(shown: Bool, control: Nat, b: P.Binding, n: Nat) -> P.State:
-  bound(P.Choice{False{}, shown, False{}}, True{}, control, b, n, Nil{}, False{})
-
-def on_success(s: P.State, control: Nat, ticket: Nat) -> P.State:
-  after(P.step(after(P.step(s, P.Set{control, True{}})), P.Settled{ticket, P.Observed{True{}}}))
-
-law fresh_on_after_drain:
-  for +c: Nat
-  for +handler: Nat
-  for +track: Nat
-  for +issued: Nat
-  {reporting(on_success(off_and_idle(False{}, 1n+c, P.Binding{1n+handler, 1n+track}, issued), 1n+c, 1n+issued)) == (P.Choice{True{}, True{}, True{}}, True{}) : P.Choice & Bool}
-
-def refused_then_arrival(s: P.State, ticket: Nat, handler: Nat, track: Nat) -> P.Command:
-  command(P.step(after(P.step(s, P.Settled{ticket, P.Observed{False{}}})), P.TrackChanged{handler, track}))
-
-law refusal_denies_arrival:
-  for +c: Nat
-  for +h: Nat
-  for +t: Nat
-  for +n: Nat
-  for +id: Nat
-  for shown: Bool
-  {refused_then_arrival(publishing(c, 1n+h, n, id, Nil{}, shown), id, 1n+h, 1n+t) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-
-def settled(s: P.State, id: Nat, outcome: P.Outcome) -> P.Transition:
-  P.step(s, P.Settled{id, outcome})
-
-law refused_protection_stays_off:
-  for +c: Nat
-  for +h: Nat
-  for +t: Nat
-  for +n: Nat
-  for +id: Nat
-  for shown: Bool
-  {command(settled(bound(P.Choice{True{}, shown, False{}}, True{}, c, P.Binding{1n+h, 1n+t}, n, [P.Entry{id, P.Protection{}}], False{}), id, P.Observed{False{}})) == P.Idle{} : P.Command}
-
-law missing_ticket_is_inert:
-  for +c: P.Choice
-  for +a: P.Access
-  for +b: P.Binding
-  for +n: Nat
-  for +entries: +List<P.Entry>
-  for +owed: Bool
-  for +ticket: Nat
-  for +outcome: P.Outcome
-  for +rest: +List<P.Entry>
-  for absent: {P.remove_entry(entries, ticket) == P.Removal{None{}, rest} : P.Removal}
-  {settled(P.Live{P.Active{c, a, b, P.Work{n, entries, owed}}}, ticket, outcome) == P.idle(P.Active{c, a, b, P.Work{n, entries, owed}}) : P.Transition}
-
-law retired_track_is_inert:
-  for +c: P.Choice
-  for +a: P.Access
-  for +current: Nat
-  for +retired: Nat
-  for +prior: Nat
-  for +track: Nat
-  for +w: P.Work
-  for different: {Nat.is_eq(current, retired) == False{} : Bool}
-  {P.step(P.Live{P.Active{c, a, P.Binding{current, prior}, w}}, P.TrackChanged{retired, track}) == P.idle(P.Active{c, a, P.Binding{current, prior}, w}) : P.Transition}
-
-def overlap(+track: Nat) -> P.State:
-  s = publishing(1n, 1n, 1n, 1n, Nil{}, False{})
-  off = after(P.step(s, P.Set{1n, False{}}))
-  arrival = after(P.step(off, P.TrackChanged{1n, 1n+track}))
-  after(P.step(arrival, P.Set{1n, True{}}))
-
-def wait_then_write(s: P.State, first: Nat, a: P.Outcome, second: Nat, b: P.Outcome) -> P.Command & P.Command:
-  +first_result = settled(s, first, a)
-  (command(first_result), command(settled(after(first_result), second, b)))
-
-law publish_first:
-  for +track: Nat
-  for publish_outcome: P.Outcome
-  for mute_outcome: P.Outcome
-  {wait_then_write(overlap(track), 1n, publish_outcome, 2n, mute_outcome) == (P.Idle{}, P.SetTrack{3n, 1n, 1n+track, True{}}) : P.Command & P.Command}
-
-law mute_first:
-  for +track: Nat
-  for publish_outcome: P.Outcome
-  for mute_outcome: P.Outcome
-  {wait_then_write(overlap(track), 2n, mute_outcome, 1n, publish_outcome) == (P.Idle{}, P.SetTrack{3n, 1n, 1n+track, True{}}) : P.Command & P.Command}
-
-law unknown_stale_repairs_off:
-  for +control: Nat
-  for +h: Nat
-  for +t: Nat
-  for +n: Nat
-  for +id: Nat
-  {command(settled(bound(P.Choice{False{}, False{}, False{}}, True{}, control, P.Binding{1n+h, 1n+t}, n, [P.Entry{id, P.Obsolete{}}], False{}), id, P.Unknown{})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-
-law off_refusal_reports_on_but_denies_arrival:
-  for +control: Nat
-  for +h: Nat
-  for +t: Nat
-  for +n: Nat
-  for +id: Nat
-  {reporting(after(settled(bound(P.Choice{False{}, False{}, False{}}, True{}, control, P.Binding{1n+h, 1n+t}, n, [P.Entry{id, P.Current{}}], False{}), id, P.Observed{True{}}))) == (P.Choice{False{}, True{}, False{}}, True{}) : P.Choice & Bool}
-
-law forced_policy_mutes_arrival:
-  for +c: P.Choice
-  for +control: Nat
-  for +h: Nat
-  for +prior: Nat
-  for +t: Nat
-  for +n: Nat
-  for entries: +List<P.Entry>
-  for owed: Bool
-  {command(P.step(bound(c, False{}, control, P.Binding{1n+h, prior}, n, entries, owed), P.TrackChanged{1n+h, 1n+t})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}
-
-law off_mutes_any_arrival:
-  for +shown: Bool
-  for +admitted: Bool
-  for +eligible: Bool
-  for +control: Nat
-  for +h: Nat
-  for +prior: Nat
-  for +t: Nat
-  for +n: Nat
-  for +entries: +List<P.Entry>
-  for +owed: Bool
-  {command(P.step(bound(P.Choice{False{}, shown, admitted}, eligible, control, P.Binding{1n+h, prior}, n, entries, owed), P.TrackChanged{1n+h, 1n+t})) == P.SetTrack{1n+n, 1n+h, 1n+t, False{}} : P.Command}

@@ -1,51 +1,56 @@
 # Capture mute policy
 
-Each microphone and camera binding runs its own `MutePolicy.step`. The renderer imports the JavaScript generated from `MutePolicy.bend`. The local proof imports the same Bend file.
+Each microphone and camera has its own Bend state. `MuteStates.ts` imports the generated `MutePolicy.mjs`, sends each input to `step`, installs the returned state, and delivers its command to the lobby or the SDK. The host and UI observe the same `view`. The proof imports the production `MutePolicy.bend`.
 
-A user's accepted choice, the last confirmed enabled state, and permission for an arriving track to stay enabled are distinct. A fresh eligible On opens permission. A refused On keeps the choice, closes permission, and reports the SDK's observation. A rejected operation keeps the previous confirmation. Eligibility loss immediately suppresses the visible enabled state and revokes the old control generation. Restoration reapplies the saved choice.
+## What a receipt can confirm
 
-Bend selects the command and issues its ticket. The adapter invokes the SDK and returns `Settled` for every command, including a protective mute. A synchronous track notification can occur inside publication. An Off then issues a mute against that track immediately, even though the publication promise is still unresolved. A known track also receives an urgent mute if Off supersedes a pending enable. When the user subsequently requests On, the source waits for every conflicting write, including mutes issued through older track wrappers. A publication returned after an intervening write requires reconciliation. A current uninterrupted publication uses the returned track's observed state.
+`Decision` records the user's accepted intent and its revision. An On also records whether capture is currently admitted. Losing eligibility closes admission, masks the enabled display, and retires the old UI controls. Restoration uses the saved choice. Retaining a setter across an eligibility change cannot grant capture.
 
-A fresh handler identifies a new RTC participation. Its ledger starts empty and ticket numbers continue increasing across bindings. A settled lobby default seeds the initial joining publications. An outstanding lobby choice can transfer to the newly attached handler.
+`Feedback.reported` is the last enabled state available for display. Its separate `confidence` field records whether the renderer has a matching observation for the current target. An SDK rejection can follow a partial effect. When a current On fails with a known track, Bend sends one protective Off immediately. If that Off also fails, the result remains unknown until another user, track, or eligibility event. The next explicit Off can therefore act on a known track even when the display already says Off.
 
-## Verify locally
+Each asynchronous command gets a ticket in `Work.pending`. The write records the decision revision, eligibility epoch, handler, track handle, track incarnation, and requested value. The latest issued ticket can change the report and admission only while all its stamps apply. A wrapper change increments the incarnation. Returning to the same wrapper after a replacement still invalidates its old receipt. A successful protective Off can update the host and UI when it owns the current target.
 
-The app consumes the committed module during its normal build. For policy changes, use Bend 2.0.40. To verify the laws, install its matching BendTT kernel built with Lean 4.34.0, or install the matching Lean toolchain supported by Bend. Set `BEND` and `BENDTT` when using explicit executable paths. From the renderer repository root run
+An arriving track receives Off immediately whenever admission is closed. Fresh On waits for all outstanding renderer writes in that participation, including protective writes on earlier wrappers. An obsolete receipt can release the last write or schedule one more correction on the current target. For example, if an old Off succeeds after a newer wrapper refused Off, the renderer asks the current wrapper again. The current wrapper's new receipt determines what the host sees. If the final attempt refuses, the renderer waits for another event.
+
+## Publication and join ordering
+
+`PublishOn` starts without a track. Its receipt can confirm only the first uninterrupted wrapper from that publication, using the actual handle returned by the SDK. If the receipt arrives first, Bend retains one provisional handle and observation in `AwaitingMatch`. The host waits for a matching notification. A different first notification requires a write on the announced target. An intervening Off can already address the returned wrapper. A stalled notification can leave the display waiting for confirmation.
+
+Both renderer join paths take one `captureJoinPlan` snapshot for microphone and camera. Its per-source `JoinDecision` carries the revision and the actual choice to include that source in the SDK's initial request. The same seed reaches `Attach`. A stable lobby On keeps the SDK's batched request. A pending lobby On transfers to the new handler once. An accepted Off excludes the source even while an earlier acknowledgment still displays On. A changed choice between selection and attachment is reconciled against the issued seed.
+
+## Local verification
+
+Use Bend 2.0.40 and its matching BendTT kernel built with Lean 4.34.0. Set `BEND` and `BENDTT` when using explicit executable paths. From the renderer repository root, run
 
 ```sh
 node scripts/bend-mute-policy.mjs --generate
 node scripts/bend-mute-policy.mjs --verify
 ```
 
-The verification command checks the compiler version, regenerates the module into a temporary directory and compares all bytes. It then runs `PROOF.bend --verdict`. Finally, it changes the actual arrival rule in a temporary copy to allow an outstanding ordinary request to override Off. That mutant must typecheck, and the unchanged proof must fail at `off_preempts_publish`.
+Verification regenerates the committed module in a temporary directory and compares every byte. It then runs `PROOF.bend --verdict` and checks two compiling mutations of the actual policy. Letting an outstanding write delay a denied arrival breaks `off_preempts_publish`. Ignoring track incarnation breaks `returned_to_same_wrapper_needs_new_incarnation`.
 
-The generated `.mjs` is excluded from formatting and linting so the regeneration check can compare the compiler output exactly. The exclusion covers this one compiler output. The Bend source, proof, declaration, and TypeScript adapter remain authored code.
+`LAWS.bend` checks the production `step` and `view` across these transitions.
 
-To check the built embedded module, reserve the local build slot and supply a new output directory.
+- Arbitrary pending work and feedback still produce an immediate Off on a new denied track. The held-publication trace checks this after a real On and superseding Off.
+- The general stale-receipt law covers any position in the ledger. Its premises use the production lookup and authority calculation. Event sequences also derive the loss of authority through Set, eligibility change, ordinary track replacement, A→B→A, publication replacement, and successive protective writes.
+- Both completion orders preserve reporting and admit a fresh On only after both renderer writes drain. Other laws cover current refusal, partial failure, one corrective Off, an explicit retry after continued uncertainty, and restoration of saved intent.
+- Join traces cover pending and refused Off, a stable On seed, pending lobby On, and changes after seed selection. Publication traces cover matching and mismatched wrappers in both notification orders.
+- Stale controls, retired track notifications, missing or duplicate tickets, and events after End are inert.
+
+The ordering traces use consecutive ticket numbers allocated by the actual transitions. The laws quantify over the stated outcomes, wrapper handles, and state fields. SDK promise liveness requires a separate guarantee from the SDK.
+
+To exercise the imported policy inside a locally built embedded renderer, reserve the workspace build slot and supply a new output directory.
 
 ```sh
 pnpm bend:verify-embedded /absolute/path/to/new-embedded-output
 ```
 
-This command uses the embedded Vite configuration in development mode. A verification-only chunk partition keeps the generated policy importable with native ESM. The renderer consumes that same chunk. The check compares its source-map content with the generated source, then executes both completion orders for both media sources from the built chunk. It writes `bend-policy-verification.json` into the output directory. This check uses controlled policy events and does not run the SDK or transmit media.
+The check uses the embedded Vite configuration in development mode. A verification-only chunk partition exposes the policy for native ESM execution. The check finds the renderer's import of that chunk and compares its source map with the generated module. It writes `bend-policy-verification.json` with the hashes and controlled traces it ran.
 
-## What the laws check
+## SDK boundary
 
-| Laws in `LAWS.bend`                                                                                   | Checked against the production transition                                                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `off_preempts_publish`, `known_track_preempts_enable`, `off_mutes_any_arrival`                        | An accepted Off preempts a held enable on an arriving or already known track. An Off choice issues a mute on any current arrival regardless of eligibility, confirmation or pending work.                                                                                                                              |
-| `stale_keeps_reporting`, `unknown_stale_repairs_off`                                                  | Removing an obsolete write from anywhere in the ledger preserves the entire choice and visible enabled state for every outcome. A final uncertain obsolete write issues a compensating Off on a bound track.                                                                                                           |
-| `preserve_intent_when_forced`, `forced_policy_mutes_arrival`, `stale_control_is_inert`                | A forced loss and restoration retain the accepted choice. Ineligible arrivals receive Off. A setter with a different control generation leaves state and effects intact.                                                                                                                                               |
-| `refusal_denies_arrival`, `refused_protection_stays_off`, `off_refusal_reports_on_but_denies_arrival` | A refused On mutes the next observed track. A successful protective mute after refusal completes without retrying On. A refused Off can honestly report On while admission stays closed.                                                                                                                               |
-| `publish_first`, `mute_first`, `fresh_on_after_drain`                                                 | The overlap trace starts with a held publish, accepts Off, observes a track, and accepts On. For every outcome of each old write and each ordering, the first settlement waits and the second issues the final On. A fresh eligible On from a drained Off reaches confirmed On on a successful current acknowledgment. |
-| `missing_ticket_is_inert`, `retired_track_is_inert`, `ended_is_inert`                                 | Unrecognized tickets (including duplicate and retired completions), track observations with another handler's ID, and all events received after End produce no effect.                                                                                                                                                 |
+The adapter must deliver inputs in order, issue each command on the addressed resource, and return its actual observation or rejection once. It allocates fresh positive handler IDs and stable per-participation wrapper IDs. Zero represents absence. Both the adapter and the generated runtime must stay within the checked natural-number range through `2^48 - 1`. The proof covers mathematical naturals. The compiler, generated JavaScript, declaration, RxJS delivery, and SDK remain execution dependencies.
 
-The laws quantify over their declared inputs. The two ordering laws use concrete consecutive ticket numbers and arbitrary track IDs and outcomes. The stale-completion law uses a witness from the production ledger lookup, allowing other pending writes before or after that ticket.
+A handler identifies one new RTC participation. Binding a successor retires its predecessor's ledger while preserving monotonic ticket allocation. The current production join paths create a new participation. Reusing an existing participation requires keeping its binding. In `LocalMedia.ts`, `setEnabled` captures a publisher before awaiting, and different track wrappers may address the same media source. Keeping pending writes across wrapper changes accounts for both behaviors.
 
-## Runtime boundary
-
-BendTT verifies pure decisions over mathematical naturals. The JavaScript compiler, generated runtime, handwritten declaration, adapter, RxJS delivery and SDK effects belong to the execution boundary. The adapter must assign fresh positive resource IDs, execute each command on the indicated binding, preserve callback order and feed the actual observation or failure back once. Zero denotes an absent handle. The generated runtime supports checked natural successors through `2^48 - 1`. Both sides must keep IDs inside that range.
-
-The production binding starts in `src/room/InCallView.tsx`, where the scope creates a new RTC slot, joins it, and passes that participation to `createCallViewModel$`. Its handler ID identifies that participation. The policy assumes retired participations address independent SDK resources. A caller that reuses one participation must retain its binding. In `LocalMedia.ts`, a prior wrapper can still write through the current publisher for its source. Replacing a wrapper therefore retains all outstanding writes for that source. Ending a scope retires its decisions. An SDK operation already started can still complete afterwards.
-
-A renderer mute command begins when a track becomes observable. The SDK can reject that command, take time to apply it, or leave its promise pending. An unresolved older write can keep a fresh On waiting indefinitely. Fake-track checks establish local invocation and acknowledgment ordering. Measuring capture before observation or media received by a remote participant requires an instrumented device or a separate receiver.
+SDK-owned initial and reconnect publications have no paired per-source completion receipt at this boundary. `Publisher.start()` can request microphone and camera together and retry microphone alone. Bend controls the initial seed and the next observable track. Its drain covers commands issued by this renderer. An unannounced publisher change, capture before a wrapper is available, and a promise that never settles lie outside those guarantees. The local tests observe command delivery and fake-track acknowledgments. Remote transmission requires a separate receiver or device measurement.

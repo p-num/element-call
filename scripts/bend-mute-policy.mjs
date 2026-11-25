@@ -44,40 +44,46 @@ if (mode === "--generate") {
     const verdict = run([join(directory, "PROOF.bend"), "--verdict"]);
     assert.match(verdict, /^ALL PROOFS CHECK$/m);
     process.stdout.write(verdict);
-    checkBrokenArrival(scratch);
+    checkMutations(scratch);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-function checkBrokenArrival(scratch) {
+function checkMutations(scratch) {
   for (const file of ["LAWS.bend", "PROOF.bend"]) {
     copyFileSync(join(directory, file), join(scratch, file));
   }
   const program = readFileSync(source, "utf8");
-  const decision = `def arrived(allowed: Bool, s: Session) -> Transition:
+  const mutations = [
+    {
+      law: "off_preempts_publish",
+      rule: `def arrived(allowed: Bool, +s: Session, due: Bool) -> Transition:
   match allowed:
     case True{}:
-      idle(s)
+      schedule(s, due)
     case False{}:
-      protect(s)`;
-  const broken = `def arrived(allowed: Bool, +s: Session) -> Transition:
-  Active{_, _, _, Work{_, entries, _}} = s
-  Bool.pick(Transition, allowed || has_ordinary(entries), idle(s), protect(s))`;
-  assert.equal(
-    program.split(decision).length,
-    2,
-    "Locate the single arrival decision",
-  );
-  writeFileSync(
-    join(scratch, "MutePolicy.bend"),
-    program.replace(decision, broken),
-  );
-  run([join(scratch, "MutePolicy.bend")]);
-  const rejected = run([join(scratch, "PROOF.bend"), "--verdict"], 1);
-  assert.match(rejected, /^SOME PROOFS FAIL$/m);
-  assert.match(rejected, /Location: L\.off_preempts_publish/);
-  process.stdout.write("Broken arrival rejected by off_preempts_publish\n");
+      protect(s, due)`,
+      broken: `def arrived(allowed: Bool, +s: Session, +due: Bool) -> Transition:
+  Active{_, _, _, _, Work{_, pending, _}} = s
+  Bool.pick(Transition, allowed || Bool.not(empty(pending)), schedule(s, due), protect(s, due))`,
+    },
+    {
+      law: "returned_to_same_wrapper_needs_new_incarnation",
+      rule: "Nat.is_eq(source, track) && Nat.is_eq(start, inc)",
+      broken: "Nat.is_eq(source, track) && True{}",
+    },
+  ];
+  for (const { law, rule, broken } of mutations) {
+    assert.equal(program.split(rule).length, 2, `Locate the rule for ${law}`);
+    const candidate = join(scratch, "MutePolicy.bend");
+    writeFileSync(candidate, program.replace(rule, broken));
+    run([candidate]);
+    const rejected = run([join(scratch, "PROOF.bend"), "--verdict"], 1);
+    assert.match(rejected, /^SOME PROOFS FAIL$/m);
+    assert.ok(rejected.includes(`Location: L.${law}\n`), rejected);
+    process.stdout.write(`Compiling mutant rejected by ${law}\n`);
+  }
 }
 
 function run(args, status = 0) {
