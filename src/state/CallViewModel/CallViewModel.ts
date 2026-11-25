@@ -506,37 +506,27 @@ export function createCallViewModel$(
   ) as Behavior<LocalVideoMediaTrack | undefined>;
 
   const followMuteState = (
-    muteState: Pick<MuteStates["audio"], "setHandler" | "allowsEnabledTrack">,
+    bindingScope: ObservableScope,
+    muteState: Pick<MuteStates["audio"], "bindCapture">,
     track$: Behavior<LocalMediaTrack | undefined>,
     source: "microphone" | "camera",
   ): void => {
-    muteState.setHandler(async (enabled) => {
-      const track = track$.value;
-      if (track !== undefined) return track.setEnabled(enabled);
-      if (!enabled) return false;
-      try {
-        await rtcParticipation.publish(
+    const binding = muteState.bindCapture({
+      initialTrack: track$.value,
+      publish: async () => {
+        const track = await rtcParticipation.publish(
           publishRequest(source, mediaDevices, capture),
         );
-        return true;
-      } catch (e) {
-        logger.error(`Failed to publish the ${source}`, e);
-        return false;
-      }
+        return !track.muted$.value;
+      },
     });
-    track$.pipe(scope.bind()).subscribe((track) => {
-      if (track !== undefined && !muteState.allowsEnabledTrack)
-        track.setEnabled(false).catch((e) => {
-          logger.error(`Failed to mute the ${source}`, e);
-        });
-    });
+    track$
+      .pipe(bindingScope.bind())
+      .subscribe((track) => binding.trackChanged(track));
+    bindingScope.onEnd(() => binding.dispose());
   };
-  followMuteState(muteStates.audio, microphone$, "microphone");
-  followMuteState(muteStates.video, camera$, "camera");
-  scope.onEnd(() => {
-    muteStates.audio.unsetHandler();
-    muteStates.video.unsetHandler();
-  });
+  followMuteState(scope, muteStates.audio, microphone$, "microphone");
+  followMuteState(scope, muteStates.video, camera$, "camera");
 
   // The device the user picked follows onto the track as it is made and as the
   // choice changes; the SDK does not watch the settings itself

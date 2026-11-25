@@ -10,7 +10,6 @@ import { logger } from "matrix-js-sdk/lib/logger";
 import {
   BehaviorSubject,
   combineLatest,
-  distinctUntilChanged,
   map,
   type Observable,
   withLatestFrom,
@@ -21,20 +20,41 @@ import { type DeviceMuteState, type HostBridge } from "../HostBridge";
 import { type ObservableScope } from "./ObservableScope";
 import { type Behavior, constant } from "./Behavior";
 
-export type Handler = (desired: boolean) => Promise<boolean>;
-const defaultHandler: Handler = async (desired) => Promise.resolve(desired);
+import mutePolicy, {
+  type MuteCommand,
+  type MuteEvent,
+  type MuteOutcome,
+  type MutePolicyState,
+} from "./bend/MutePolicy.mjs";
 
-/** The user's capture choice and the device state allowed by this call. */
+interface CaptureTrack {
+  setEnabled(enabled: boolean): Promise<boolean>;
+}
+
+interface CaptureDriver {
+  publish(): Promise<boolean>;
+  initialTrack?: CaptureTrack;
+}
+
 export class MuteState<Label, Selected> {
-  private handler = { apply: defaultHandler };
-  private desired: boolean;
-  private controls?: object;
-  private ended = false;
-  private pending?: { readonly target: boolean };
-  private needsRepair = false;
+  private state: MutePolicyState;
+  private readonly events: {
+    event: MuteEvent;
+    accepted?: (enabled: boolean | null) => void;
+  }[] = [];
+  private dispatching = false;
+  private nextResource = 0;
+  private readonly publishers = new Map<number, CaptureDriver["publish"]>();
+  private readonly tracks = new Map<number, CaptureTrack>();
+  private readonly currentTracks = new Map<number, number>();
+  private projectedControl = 0;
 
   private readonly enabled = new BehaviorSubject(false);
   private readonly syncing = new BehaviorSubject(false);
+  private readonly setter = new BehaviorSubject<
+    ((enabled: boolean) => void) | null
+  >(null);
+  private readonly toggle = new BehaviorSubject<(() => void) | null>(null);
   public readonly enabled$: Behavior<boolean>;
   public readonly syncing$: Behavior<boolean>;
   public readonly setEnabled$: Behavior<((enabled: boolean) => void) | null>;
@@ -46,131 +66,168 @@ export class MuteState<Label, Selected> {
     enabledByDefault: boolean,
     forceMute$: Observable<boolean>,
   ) {
-    this.desired = enabledByDefault;
+    this.state = mutePolicy.initial(enabledByDefault);
     this.enabled$ = scope.behavior(this.enabled);
     this.syncing$ = scope.behavior(this.syncing);
-    const controls$ = scope.behavior(
-      combineLatest([device.available$, forceMute$]).pipe(
-        map(([available, forced]) => !forced && available.size > 0),
-        distinctUntilChanged(),
-        map((eligible) => {
-          logger.info(
-            `MuteState: canControlDevices: ${eligible}, enabled by default: ${enabledByDefault}`,
-          );
-          const controls = eligible ? {} : undefined;
-          this.controls = controls;
-          if (!eligible) {
-            this.enabled.next(false);
-            this.apply(false);
-          } else if (this.handler.apply === defaultHandler) {
-            this.enabled.next(this.desired);
-          } else {
-            this.reconcile();
-          }
-          return controls;
-        }),
-      ),
-    );
-    this.setEnabled$ = scope.behavior(
-      controls$.pipe(
-        map((controls) =>
-          controls
-            ? (enabled: boolean) => {
-                if (this.controls !== controls) return;
-                this.desired = enabled;
-                this.reconcile();
-              }
-            : null,
-        ),
-      ),
-    );
-    this.toggle$ = scope.behavior(
-      this.setEnabled$.pipe(
-        map((set) =>
-          set
-            ? () => {
-                if (!this.syncing.value) set(!this.enabled.value);
-              }
-            : null,
-        ),
-      ),
-    );
+    this.setEnabled$ = scope.behavior(this.setter);
+    this.toggle$ = scope.behavior(this.toggle);
+    combineLatest([device.available$, forceMute$])
+      .pipe(scope.bind())
+      .subscribe(([available, forced]) => {
+        this.dispatch({
+          $: "Eligibility",
+          available: available.size > 0,
+          forced,
+        });
+      });
     scope.onEnd(() => {
-      this.ended = true;
-      this.controls = undefined;
+      this.dispatch({ $: "End" });
+      this.publishers.clear();
+      this.tracks.clear();
+      this.currentTracks.clear();
     });
   }
 
-  public get allowsEnabledTrack(): boolean {
-    return !!this.controls && (this.pending?.target ?? this.enabled.value);
+  public requestEnabled(
+    enabled: boolean,
+    accepted: (enabled: boolean | null) => void,
+  ): void {
+    this.dispatch(
+      { $: "Set", control: mutePolicy.view(this.state).control, enabled },
+      accepted,
+    );
   }
 
-  public setHandler(handler: Handler): void {
-    if (this.handler.apply !== defaultHandler)
-      throw new Error("Multiple mute state handlers are not supported");
-    this.replaceHandler(handler);
+  public bindCapture(driver: CaptureDriver): {
+    trackChanged(track: CaptureTrack | undefined): void;
+    dispose(): void;
+  } {
+    const handler = ++this.nextResource;
+    const ids = new WeakMap<CaptureTrack, number>();
+    let track = 0;
+    const register = (value: CaptureTrack | undefined): number => {
+      if (value === undefined) track = 0;
+      else {
+        track = ids.get(value) ?? ++this.nextResource;
+        ids.set(value, track);
+        this.tracks.set(track, value);
+      }
+      if (this.publishers.has(handler)) this.currentTracks.set(handler, track);
+      return track;
+    };
+    this.publishers.set(handler, async () => driver.publish());
+    this.dispatch({
+      $: "Attach",
+      handler,
+      track: register(driver.initialTrack),
+    });
+    return {
+      trackChanged: (value) => {
+        this.dispatch({ $: "TrackChanged", handler, track: register(value) });
+      },
+      dispose: () => {
+        this.currentTracks.delete(handler);
+        this.dispatch({ $: "Detach", handler });
+        this.publishers.delete(handler);
+      },
+    };
   }
 
-  public unsetHandler(): void {
-    this.replaceHandler(defaultHandler);
-  }
-
-  private replaceHandler(handler: Handler): void {
-    const wasPending = !!this.pending;
-    this.handler = { apply: handler };
-    this.pending = undefined;
-    this.needsRepair = false;
-    this.syncing.next(false);
-    if (wasPending && this.controls && !this.ended) this.reconcile();
-  }
-
-  private get target(): boolean {
-    return !!this.controls && this.desired;
-  }
-
-  private reconcile(): void {
-    if (
-      !this.pending &&
-      (this.needsRepair || this.enabled.value !== this.target)
-    ) {
-      this.apply(this.target);
+  private dispatch(
+    event: MuteEvent,
+    accepted?: (enabled: boolean | null) => void,
+  ): void {
+    this.events.push({ event, accepted });
+    if (this.dispatching) return;
+    this.dispatching = true;
+    try {
+      for (let next = this.events.shift(); next; next = this.events.shift()) {
+        const result = mutePolicy.step(this.state, next.event);
+        this.state = result.state;
+        const effect = this.effect(result.command);
+        this.project();
+        if (result.command.$ !== "Idle" && effect) {
+          const { ticket } = result.command;
+          const settled = (outcome: MuteOutcome): void => {
+            this.dispatch({ $: "Settled", ticket, outcome });
+          };
+          const failed = (error: unknown): void => {
+            logger.error("MuteState: capture effect failed", error);
+            settled({ $: "Unknown" });
+          };
+          try {
+            void effect().then(settled, failed);
+          } catch (error) {
+            failed(error);
+          }
+        }
+        next.accepted?.(
+          result.accepted.$ === "Some" ? result.accepted.value : null,
+        );
+      }
+    } finally {
+      this.dispatching = false;
+      const retained = new Set(this.currentTracks.values());
+      for (const id of this.tracks.keys()) {
+        if (!retained.has(id)) this.tracks.delete(id);
+      }
     }
   }
 
-  private apply(target: boolean): void {
-    const request = { target };
-    const handler = this.handler;
-    this.pending = request;
-    this.needsRepair = false;
-    this.syncing.next(!!this.controls);
-    const finish = (result: boolean | undefined): void => {
-      if (this.ended || this.handler !== handler) return;
-      // A failed enable can throw after it changed the physical device.
-      const uncertainEnable = result === undefined && target && !this.target;
-      if (this.pending !== request) {
-        if (
-          uncertainEnable ||
-          (result !== undefined && result !== this.target)
-        ) {
-          this.needsRepair = true;
-          this.reconcile();
-        }
-        return;
+  private project(): void {
+    const { enabled, syncing, control } = mutePolicy.view(this.state);
+    if (this.enabled.value !== enabled) this.enabled.next(enabled);
+    if (this.syncing.value !== syncing) this.syncing.next(syncing);
+    if (this.projectedControl !== control) {
+      this.projectedControl = control;
+      this.setter.next(
+        control === 0
+          ? null
+          : (enabled) => {
+              this.dispatch({ $: "Set", control, enabled });
+            },
+      );
+      this.toggle.next(
+        control === 0
+          ? null
+          : () => {
+              this.dispatch({ $: "Toggle", control });
+            },
+      );
+    }
+  }
+
+  private effect(
+    command: MuteCommand,
+  ): (() => Promise<MuteOutcome>) | undefined {
+    switch (command.$) {
+      case "Idle":
+        return undefined;
+      case "Lobby":
+        return async () =>
+          Promise.resolve({ $: "Observed", enabled: command.enabled });
+      case "PublishOn": {
+        const publish = this.publishers.get(command.handler);
+        return async () => {
+          if (!publish) throw new Error("Capture publisher is unavailable");
+          return { $: "Published", enabled: await publish() };
+        };
       }
-      this.pending = undefined;
-      if (target !== this.target) {
-        this.needsRepair ||=
-          uncertainEnable || (result !== undefined && result !== this.target);
-      } else if (this.controls && result !== undefined) {
-        this.enabled.next(result);
+      case "SetTrack": {
+        const track = this.tracks.get(command.track);
+        return async () => {
+          if (!track) throw new Error("Capture track is unavailable");
+          return {
+            $: "Observed",
+            enabled: await track.setEnabled(command.enabled),
+          };
+        };
       }
-      if (this.needsRepair || target !== this.target) this.reconcile();
-      if (!this.pending) this.syncing.next(false);
-    };
-    void handler.apply(target).then(finish, (err: unknown) => {
-      logger.error("MuteState: handler error", err);
-      finish(undefined);
-    });
+      default: {
+        const exhaustive: never = command;
+        return exhaustive;
+      }
+    }
   }
 }
 
@@ -227,35 +284,26 @@ export class MuteStates {
         .catch((e) => logger.warn("Could not send mute state to the host", e));
     });
 
-    // And apply the changes the host asks for
     hostBridge.deviceMute$
-      .pipe(
-        withLatestFrom(
-          muteState$,
-          this.audio.setEnabled$,
-          this.video.setEnabled$,
-        ),
-        this.scope.bind(),
-      )
-      .subscribe(([request, state, setAudioEnabled, setVideoEnabled]) => {
-        // First copy the current state into our new state
+      .pipe(withLatestFrom(muteState$), this.scope.bind())
+      .subscribe(([request, state]) => {
         const newState = { ...state };
-        // Then apply whichever changes the host asked for
-        if (
-          typeof request.data.audio_enabled === "boolean" &&
-          setAudioEnabled !== null
-        ) {
-          newState.audio_enabled = request.data.audio_enabled;
-          setAudioEnabled(newState.audio_enabled);
-        }
-        if (
-          typeof request.data.video_enabled === "boolean" &&
-          setVideoEnabled !== null
-        ) {
-          newState.video_enabled = request.data.video_enabled;
-          setVideoEnabled(newState.video_enabled);
-        }
-        request.reply(newState);
+        let pending = 1;
+        const apply = <Label, Selected>(
+          mute: MuteState<Label, Selected>,
+          property: keyof DeviceMuteState,
+          enabled: unknown,
+        ): void => {
+          if (typeof enabled !== "boolean") return;
+          pending++;
+          mute.requestEnabled(enabled, (accepted) => {
+            if (accepted !== null) newState[property] = accepted;
+            if (--pending === 0) request.reply(newState);
+          });
+        };
+        apply(this.audio, "audio_enabled", request.data.audio_enabled);
+        apply(this.video, "video_enabled", request.data.video_enabled);
+        if (--pending === 0) request.reply(newState);
       });
   }
 }

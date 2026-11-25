@@ -205,7 +205,10 @@ describe("Explicit selection", () => {
       nullHostBridge,
     );
     const handler = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
-    mute.video.setHandler(handler);
+    mute.video.bindCapture({
+      initialTrack: { setEnabled: handler },
+      publish: async () => handler(true),
+    });
     mute.video.setEnabled$.value?.(false);
     await flushPromises();
     output.select(EARPIECE_CONFIG_ID);

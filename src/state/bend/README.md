@@ -19,6 +19,16 @@ node scripts/bend-mute-policy.mjs --verify
 
 The verification command checks the compiler version, regenerates the module into a temporary directory and compares all bytes. It then runs `PROOF.bend --verdict`. Finally, it changes the actual arrival rule in a temporary copy to allow an outstanding ordinary request to override Off. That mutant must typecheck, and the unchanged proof must fail at `off_preempts_publish`.
 
+The generated `.mjs` is excluded from formatting and linting so the regeneration check can compare the compiler output exactly. The exclusion covers this one compiler output. The Bend source, proof, declaration, and TypeScript adapter remain authored code.
+
+To check the built embedded module, reserve the local build slot and supply a new output directory.
+
+```sh
+pnpm bend:verify-embedded /absolute/path/to/new-embedded-output
+```
+
+This command uses the embedded Vite configuration in development mode. A verification-only chunk partition keeps the generated policy importable with native ESM. The renderer consumes that same chunk. The check compares its source-map content with the generated source, then executes both completion orders for both media sources from the built chunk. It writes `bend-policy-verification.json` into the output directory. This check uses controlled policy events and does not run the SDK or transmit media.
+
 ## What the laws check
 
 | Laws in `LAWS.bend`                                                                                   | Checked against the production transition                                                                                                                                                                                                                                                                              |
