@@ -338,6 +338,40 @@ describe.each(["microphone", "camera"] as const)(
       expect(call.mute.enabled$.value).toBe(false);
     });
 
+    it("does not let an old publication confirm a different arriving track", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      call.mute.setEnabled$.value?.(true);
+      call.tracks$.next([call.track]);
+      const currentMuted$ = new BehaviorSubject(true);
+      const confirmation = Promise.withResolvers<void>();
+      const properties = {
+        id: "replacement",
+        muted$: currentMuted$,
+        setEnabled: vi.fn(async (enabled: boolean) => {
+          await confirmation.promise;
+          currentMuted$.next(!enabled);
+          return enabled;
+        }),
+      };
+      const replacement =
+        source === "microphone"
+          ? mockAudioTrack(properties)
+          : mockVideoTrack(properties);
+      call.tracks$.next([replacement]);
+      publication.resolve(call.track);
+      await flushPromises();
+      expect(replacement.setEnabled).toHaveBeenCalledWith(true);
+      expect(call.mute.enabled$.value).toBe(false);
+      confirmation.resolve();
+      await flushPromises();
+      expect(currentMuted$.value).toBe(false);
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
     it("allows the published track to arrive before enable settles", async () => {
       const call = captureCall(source);
       const publication = Promise.withResolvers<typeof call.track>();
