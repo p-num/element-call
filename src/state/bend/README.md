@@ -1,6 +1,6 @@
 # Capture mute policy
 
-Each microphone and camera has its own Bend state. `MuteStates.ts` imports the generated `MutePolicy.mjs`, sends each input to `step`, installs the returned state, and delivers its command to the lobby or the SDK. The host and UI observe the same `view`. The proof imports the production `MutePolicy.bend`.
+Each microphone and camera has its own Bend state. `MuteStates.ts` imports the generated `MutePolicy.mjs`, sends each input to `step`, installs the returned state, and delivers its command to the lobby or the SDK. The UI and host notifications observe `view.enabled`. Host request replies use the accepted intent, or the current Bend projection when the request is declined. The proof imports the production `MutePolicy.bend`.
 
 ## What a receipt can confirm
 
@@ -49,7 +49,7 @@ The check uses the embedded Vite configuration in development mode. A verificati
 
 ## SDK boundary
 
-The adapter must deliver inputs in order, issue each command on the addressed resource, and return its actual observation or rejection once. It allocates fresh positive handler IDs and stable per-participation wrapper IDs. Zero represents absence. Both the adapter and the generated runtime must stay within the checked natural-number range through `2^48 - 1`. The proof covers mathematical naturals. The compiler, generated JavaScript, declaration, RxJS delivery, and SDK remain execution dependencies.
+The adapter must deliver inputs in order, issue each command on the addressed resource, and return its actual observation or rejection once. It allocates fresh positive handler IDs and stable per-participation wrapper IDs. Zero represents absence. The `2^48 - 1` bound is a proof-to-runtime precondition for arithmetic and every handle supplied to Bend. The adapter does not impose a counter limit, and generated arithmetic checks do not validate every nested host field. The proof covers mathematical naturals and does not establish execution beyond that bound. The compiler, generated JavaScript, declaration, RxJS delivery, and SDK remain execution dependencies.
 
 A handler identifies one new RTC participation. Binding a successor retires its predecessor's ledger while preserving monotonic ticket allocation. The current production join paths create a new participation. Reusing an existing participation requires keeping its binding. In `LocalMedia.ts`, `setEnabled` captures a publisher before awaiting, and different track wrappers may address the same media source. Keeping pending writes across wrapper changes accounts for both behaviors.
 

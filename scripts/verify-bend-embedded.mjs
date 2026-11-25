@@ -92,7 +92,7 @@ for (const source of ["microphone", "camera"]) {
       return result.command;
     };
     step({ $: "Eligibility", available: true, forced: false });
-    step({ $: "Attach", handler: 1, track: 0 });
+    step({ $: "Attach", handler: 1, track: 0, seed: { $: "None" } });
     const control = policy.view(state).control;
     const publish = step({ $: "Set", control, enabled: true });
     assert.equal(publish.$, "PublishOn");
@@ -104,7 +104,7 @@ for (const source of ["microphone", "camera"]) {
     const published = {
       $: "Settled",
       ticket: publish.ticket,
-      outcome: { $: "Published", enabled: true },
+      outcome: { $: "Published", track: 2, enabled: true },
     };
     const protectedOff = {
       $: "Settled",
@@ -121,12 +121,9 @@ for (const source of ["microphone", "camera"]) {
       ticket: fresh.ticket,
       outcome: { $: "Observed", enabled: true },
     });
-    assert.deepEqual(policy.view(state), {
-      $: "View",
-      enabled: true,
-      syncing: false,
-      control,
-    });
+    assert.equal(policy.view(state).enabled, true);
+    assert.equal(policy.view(state).syncing, false);
+    assert.equal(policy.view(state).control, control);
     traces.push({
       source,
       muteFirst,

@@ -159,22 +159,34 @@ export function publishRequest(
       };
 }
 
-/** What the participation publishes at the join: the sources whose mute switch is on. */
-export function initialPublishRequests(
+export interface CaptureJoinPlan {
+  requests: PublishRequest[];
+  seeds: {
+    microphone: ReturnType<MuteStates["audio"]["captureJoinDecision"]>;
+    camera: ReturnType<MuteStates["video"]["captureJoinDecision"]>;
+  };
+}
+
+export function captureJoinPlan(
   muteStates: MuteStates,
   mediaDevices: MediaDevices,
   capture: CaptureSettings,
-): PublishRequest[] {
+): CaptureJoinPlan {
+  const seeds = {
+    microphone: muteStates.audio.captureJoinDecision(),
+    camera: muteStates.video.captureJoinDecision(),
+  };
   const requests: PublishRequest[] = [];
-  if (muteStates.audio.enabled$.value)
+  if (seeds.microphone.publish)
     requests.push(publishRequest("microphone", mediaDevices, capture));
-  if (muteStates.video.enabled$.value)
+  if (seeds.camera.publish)
     requests.push(publishRequest("camera", mediaDevices, capture));
-  return requests;
+  return { requests, seeds };
 }
 
 export interface CallViewModelOptions {
   encryptionSystem: EncryptionSystem;
+  captureJoin?: CaptureJoinPlan["seeds"];
   /**
    * How our tracks are captured and encoded; the browser's and LiveKit's
    * defaults otherwise.
@@ -481,7 +493,11 @@ export function createCallViewModel$(
     sentCallNotification$ = of(null),
   } = options;
 
-  const { capture = {}, videoProcessor$ = constant(undefined) } = options;
+  const {
+    capture = {},
+    videoProcessor$ = constant(undefined),
+    captureJoin,
+  } = options;
   const localTracks$ = scope.behavior<
     (LocalAudioMediaTrack | LocalVideoMediaTrack)[]
   >(
@@ -512,12 +528,14 @@ export function createCallViewModel$(
     source: "microphone" | "camera",
   ): void => {
     const binding = muteState.bindCapture({
+      source,
       initialTrack: track$.value,
+      seed: captureJoin?.[source],
       publish: async () => {
         const track = await rtcParticipation.publish(
           publishRequest(source, mediaDevices, capture),
         );
-        return !track.muted$.value;
+        return { track, enabled: !track.muted$.value };
       },
     });
     track$

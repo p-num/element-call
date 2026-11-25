@@ -23,6 +23,7 @@ import { type Behavior, constant } from "./Behavior";
 import mutePolicy, {
   type MuteCommand,
   type MuteEvent,
+  type MuteJoinDecision,
   type MuteOutcome,
   type MutePolicyState,
 } from "./bend/MutePolicy.mjs";
@@ -32,21 +33,29 @@ interface CaptureTrack {
 }
 
 interface CaptureDriver {
-  publish(): Promise<boolean>;
+  source?: "microphone" | "camera";
+  publish(): Promise<{ track: CaptureTrack; enabled: boolean }>;
   initialTrack?: CaptureTrack;
+  seed?: MuteJoinDecision;
 }
 
 export class MuteState<Label, Selected> {
   private state: MutePolicyState;
   private readonly events: {
     event: MuteEvent;
-    accepted?: (enabled: boolean | null) => void;
+    acknowledge?: (enabled: boolean) => void;
   }[] = [];
   private dispatching = false;
   private nextResource = 0;
-  private readonly publishers = new Map<number, CaptureDriver["publish"]>();
-  private readonly tracks = new Map<number, CaptureTrack>();
-  private readonly currentTracks = new Map<number, number>();
+  private readonly publishers = new Map<
+    number,
+    {
+      source: CaptureDriver["source"];
+      publish: CaptureDriver["publish"];
+      identify(track: CaptureTrack): number;
+    }
+  >();
+  private readonly tracks = new Map<number, WeakRef<CaptureTrack>>();
   private projectedControl = 0;
 
   private readonly enabled = new BehaviorSubject(false);
@@ -84,60 +93,67 @@ export class MuteState<Label, Selected> {
       this.dispatch({ $: "End" });
       this.publishers.clear();
       this.tracks.clear();
-      this.currentTracks.clear();
     });
+  }
+
+  public captureJoinDecision(): MuteJoinDecision {
+    return mutePolicy.view(this.state).join;
   }
 
   public requestEnabled(
     enabled: boolean,
-    accepted: (enabled: boolean | null) => void,
+    acknowledge: (enabled: boolean) => void,
   ): void {
     this.dispatch(
       { $: "Set", control: mutePolicy.view(this.state).control, enabled },
-      accepted,
+      acknowledge,
     );
   }
 
-  public bindCapture(driver: CaptureDriver): {
+  public bindCapture({ source, publish, initialTrack, seed }: CaptureDriver): {
     trackChanged(track: CaptureTrack | undefined): void;
     dispose(): void;
   } {
     const handler = ++this.nextResource;
     const ids = new WeakMap<CaptureTrack, number>();
-    let track = 0;
-    const register = (value: CaptureTrack | undefined): number => {
-      if (value === undefined) track = 0;
-      else {
-        track = ids.get(value) ?? ++this.nextResource;
-        ids.set(value, track);
-        this.tracks.set(track, value);
+    const handles = new Set<number>();
+    const identify = (value: CaptureTrack): number => {
+      const id = ids.get(value) ?? ++this.nextResource;
+      ids.set(value, id);
+      if (this.publishers.has(handler)) {
+        handles.add(id);
+        this.tracks.set(id, new WeakRef(value));
       }
-      if (this.publishers.has(handler)) this.currentTracks.set(handler, track);
-      return track;
+      return id;
     };
-    this.publishers.set(handler, async () => driver.publish());
+    this.publishers.set(handler, { source, publish, identify });
     this.dispatch({
       $: "Attach",
       handler,
-      track: register(driver.initialTrack),
+      track: initialTrack ? identify(initialTrack) : 0,
+      seed: seed ? { $: "Some", value: seed } : { $: "None" },
     });
     return {
       trackChanged: (value) => {
-        this.dispatch({ $: "TrackChanged", handler, track: register(value) });
+        this.dispatch({
+          $: "TrackChanged",
+          handler,
+          track: value ? identify(value) : 0,
+        });
       },
       dispose: () => {
-        this.currentTracks.delete(handler);
         this.dispatch({ $: "Detach", handler });
         this.publishers.delete(handler);
+        for (const id of handles) this.tracks.delete(id);
       },
     };
   }
 
   private dispatch(
     event: MuteEvent,
-    accepted?: (enabled: boolean | null) => void,
+    acknowledge?: (enabled: boolean) => void,
   ): void {
-    this.events.push({ event, accepted });
+    this.events.push({ event, acknowledge });
     if (this.dispatching) return;
     this.dispatching = true;
     try {
@@ -147,12 +163,21 @@ export class MuteState<Label, Selected> {
         const effect = this.effect(result.command);
         this.project();
         if (result.command.$ !== "Idle" && effect) {
-          const { ticket } = result.command;
+          const command = result.command;
+          const { ticket } = command;
+          const source =
+            command.$ === "Lobby"
+              ? undefined
+              : this.publishers.get(command.handler)?.source;
           const settled = (outcome: MuteOutcome): void => {
             this.dispatch({ $: "Settled", ticket, outcome });
           };
           const failed = (error: unknown): void => {
-            logger.error("MuteState: capture effect failed", error);
+            logger.error(
+              "MuteState: capture effect failed",
+              { source, command },
+              error,
+            );
             settled({ $: "Unknown" });
           };
           try {
@@ -161,16 +186,14 @@ export class MuteState<Label, Selected> {
             failed(error);
           }
         }
-        next.accepted?.(
-          result.accepted.$ === "Some" ? result.accepted.value : null,
+        next.acknowledge?.(
+          result.accepted.$ === "Some"
+            ? result.accepted.value
+            : mutePolicy.view(result.state).enabled,
         );
       }
     } finally {
       this.dispatching = false;
-      const retained = new Set(this.currentTracks.values());
-      for (const id of this.tracks.keys()) {
-        if (!retained.has(id)) this.tracks.delete(id);
-      }
     }
   }
 
@@ -207,14 +230,19 @@ export class MuteState<Label, Selected> {
         return async () =>
           Promise.resolve({ $: "Observed", enabled: command.enabled });
       case "PublishOn": {
-        const publish = this.publishers.get(command.handler);
+        const driver = this.publishers.get(command.handler);
         return async () => {
-          if (!publish) throw new Error("Capture publisher is unavailable");
-          return { $: "Published", enabled: await publish() };
+          if (!driver) throw new Error("Capture publisher is unavailable");
+          const observation = await driver.publish();
+          return {
+            $: "Published",
+            track: driver.identify(observation.track),
+            enabled: observation.enabled,
+          };
         };
       }
       case "SetTrack": {
-        const track = this.tracks.get(command.track);
+        const track = this.tracks.get(command.track)?.deref();
         return async () => {
           if (!track) throw new Error("Capture track is unavailable");
           return {
@@ -296,8 +324,8 @@ export class MuteStates {
         ): void => {
           if (typeof enabled !== "boolean") return;
           pending++;
-          mute.requestEnabled(enabled, (accepted) => {
-            if (accepted !== null) newState[property] = accepted;
+          mute.requestEnabled(enabled, (acknowledged) => {
+            newState[property] = acknowledged;
             if (--pending === 0) request.reply(newState);
           });
         };

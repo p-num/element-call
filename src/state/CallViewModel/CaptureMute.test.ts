@@ -13,7 +13,7 @@ import {
   type LocalVideoMediaTrack,
 } from "@element-hq/matrixrtc-sdk";
 
-import { createCallViewModel$, initialPublishRequests } from "./CallViewModel";
+import { createCallViewModel$, captureJoinPlan } from "./CallViewModel";
 import { MuteStates } from "../MuteStates";
 import { type DeviceLabel } from "../MediaDevices";
 import { constant } from "../Behavior";
@@ -200,7 +200,9 @@ describe.each(["microphone", "camera"] as const)(
         source === "microphone" ? muteStates.audio : muteStates.video;
       mute.setEnabled$.value?.(false);
       expect(mute.enabled$.value).toBe(true);
-      expect(initialPublishRequests(muteStates, mediaDevices, {})).toEqual([]);
+      expect(captureJoinPlan(muteStates, mediaDevices, {}).requests).toEqual(
+        [],
+      );
       await flushPromises();
     });
 
@@ -238,7 +240,7 @@ describe.each(["microphone", "camera"] as const)(
       await flushPromises();
       expect(call.mute.enabled$.value).toBe(true);
       expect(
-        initialPublishRequests(call.muteStates, call.mediaDevices, {}),
+        captureJoinPlan(call.muteStates, call.mediaDevices, {}).requests,
       ).toEqual([]);
     });
 
@@ -372,6 +374,353 @@ describe.each(["microphone", "camera"] as const)(
       expect(call.mute.enabled$.value).toBe(true);
     });
 
+    it("keeps a settled On join batched without a second publication", async () => {
+      const call = captureCall(source, {
+        initiallyEnabled: true,
+        prepare: (fixture) =>
+          captureJoinPlan(fixture.muteStates, fixture.mediaDevices, {}),
+      });
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      expect(call.participation.publish).not.toHaveBeenCalled();
+      expect(call.track.setEnabled).not.toHaveBeenCalled();
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
+    it("hands pending lobby On to the attached participant exactly once", async () => {
+      const call = captureCall(source, {
+        prepare: (fixture) => {
+          vi.mocked(fixture.participation.publish).mockImplementation(
+            async () => {
+              fixture.tracks$.next([fixture.track]);
+              return Promise.resolve(fixture.track);
+            },
+          );
+          fixture.mute.setEnabled$.value?.(true);
+          const plan = captureJoinPlan(
+            fixture.muteStates,
+            fixture.mediaDevices,
+            {},
+          );
+          expect(plan.requests).toEqual([]);
+          return plan;
+        },
+      });
+      await flushPromises();
+      expect(call.participation.publish).toHaveBeenCalledTimes(1);
+      expect(call.track.setEnabled).not.toHaveBeenCalled();
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
+    it("protects an issued On seed when Off is accepted before attachment", async () => {
+      const call = captureCall(source, {
+        initiallyEnabled: true,
+        prepare: (fixture) => {
+          const plan = captureJoinPlan(
+            fixture.muteStates,
+            fixture.mediaDevices,
+            {},
+          );
+          expect(plan.requests.map((request) => request.source)).toEqual([
+            source,
+          ]);
+          fixture.mute.setEnabled$.value?.(false);
+          return plan;
+        },
+      });
+      call.tracks$.next([call.track]);
+      expect(call.track.setEnabled).toHaveBeenCalledWith(false);
+      await flushPromises();
+      expect(call.participation.publish).not.toHaveBeenCalled();
+      expect(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+    });
+
+    it("applies On accepted after an Off join seed was captured", async () => {
+      const call = captureCall(source, {
+        prepare: (fixture) => {
+          const plan = captureJoinPlan(
+            fixture.muteStates,
+            fixture.mediaDevices,
+            {},
+          );
+          expect(plan.requests).toEqual([]);
+          fixture.mute.setEnabled$.value?.(true);
+          vi.mocked(fixture.participation.publish).mockImplementation(
+            async () => {
+              fixture.tracks$.next([fixture.track]);
+              return Promise.resolve(fixture.track);
+            },
+          );
+          return plan;
+        },
+      });
+      await flushPromises();
+      expect(call.participation.publish).toHaveBeenCalledTimes(1);
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
+    it("matches a publication receipt received before its first track notification", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      call.mute.setEnabled$.value?.(true);
+      publication.resolve(call.track);
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(false);
+      expect(call.participation.publish).toHaveBeenCalledTimes(1);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+      expect(call.track.setEnabled).not.toHaveBeenCalled();
+    });
+
+    it("keeps Off after a publication receipt precedes track notification", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      call.mute.setEnabled$.value?.(true);
+      publication.resolve(call.track);
+      await flushPromises();
+      call.mute.setEnabled$.value?.(false);
+      call.tracks$.next([call.track]);
+      expect(call.track.setEnabled).toHaveBeenCalledWith(false);
+      await flushPromises();
+      expect(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+    });
+
+    it("requires the announced wrapper to acknowledge On after a mismatched deferred publication", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      const confirmation = Promise.withResolvers<void>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      vi.mocked(call.track.setEnabled).mockImplementation(async (enabled) => {
+        await confirmation.promise;
+        call.muted$.next(!enabled);
+        return enabled;
+      });
+      call.mute.setEnabled$.value?.(true);
+      const other = call.createTrack("returned-before-announcement");
+      publication.resolve(other);
+      await flushPromises();
+      call.muted$.next(true);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      expect(call.track.setEnabled).toHaveBeenCalledWith(true);
+      expect(call.mute.enabled$.value).toBe(false);
+      confirmation.resolve();
+      await flushPromises();
+      expect(call.muted$.value).toBe(false);
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
+    it("revokes a pending acknowledgment across A to B to A notifications", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      const previous = Promise.withResolvers<void>();
+      const confirmation = Promise.withResolvers<void>();
+      let writes = 0;
+      vi.mocked(call.track.setEnabled)
+        .mockClear()
+        .mockImplementation(async (enabled) => {
+          writes++;
+          if (writes === 1) await previous.promise;
+          else {
+            await confirmation.promise;
+            call.muted$.next(!enabled);
+          }
+          return enabled;
+        });
+      call.mute.setEnabled$.value?.(true);
+      const other = call.createTrack("middle-wrapper");
+      call.tracks$.next([other]);
+      call.tracks$.next([call.track]);
+      previous.resolve();
+      await flushPromises();
+      expect(call.track.setEnabled).toHaveBeenCalledTimes(2);
+      expect(call.mute.enabled$.value).toBe(false);
+      confirmation.resolve();
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
+    it("rechecks the current track after an old source-wide Off finishes following a current refusal", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      const previous = Promise.withResolvers<void>();
+      vi.mocked(call.track.setEnabled).mockImplementation(async (enabled) => {
+        await previous.promise;
+        call.muted$.next(!enabled);
+        return enabled;
+      });
+      call.mute.setEnabled$.value?.(false);
+      const setEnabled = vi
+        .fn(async (enabled: boolean) => {
+          call.muted$.next(!enabled);
+          return Promise.resolve(enabled);
+        })
+        .mockResolvedValueOnce(true);
+      const properties = { id: "current", muted$: call.muted$, setEnabled };
+      const replacement =
+        source === "microphone"
+          ? mockAudioTrack(properties)
+          : mockVideoTrack(properties);
+      call.tracks$.next([replacement]);
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+      expect(setEnabled).toHaveBeenCalledTimes(1);
+      previous.resolve();
+      await flushPromises();
+      expect(replacement.muted$.value).toBe(true);
+      expect(setEnabled).toHaveBeenCalledTimes(2);
+      expect(call.mute.enabled$.value).toBe(false);
+      expect(call.mute.syncing$.value).toBe(false);
+    });
+
+    it.each(["publication", "track"] as const)(
+      "protects known capture after a rejected %s On without waiting for another choice",
+      async (route) => {
+        const call = captureCall(source);
+        await partiallyFailOn(call, route, "none");
+        expect(call.track.setEnabled).toHaveBeenCalledWith(false);
+        expect(call.muted$.value).toBe(true);
+        expect(call.mute.enabled$.value).toBe(false);
+        expect(call.mute.syncing$.value).toBe(false);
+        expect(
+          vi
+            .mocked(call.track.setEnabled)
+            .mock.calls.filter(([enabled]) => !enabled),
+        ).toHaveLength(1);
+      },
+    );
+
+    it.each([
+      ["publication", "unknown"],
+      ["publication", "refused"],
+      ["track", "unknown"],
+      ["track", "refused"],
+    ] as const)(
+      "stops after %s On and corrective Off is %s, then accepts explicit Off",
+      async (route, correction) => {
+        const call = captureCall(source);
+        await partiallyFailOn(call, route, correction);
+        expect(call.muted$.value).toBe(false);
+        expect(call.mute.enabled$.value).toBe(correction === "refused");
+        expect(call.mute.syncing$.value).toBe(false);
+        expect(
+          vi
+            .mocked(call.track.setEnabled)
+            .mock.calls.filter(([enabled]) => !enabled),
+        ).toHaveLength(1);
+        call.mute.setEnabled$.value?.(false);
+        await flushPromises();
+        expect(call.muted$.value).toBe(true);
+        expect(call.mute.enabled$.value).toBe(false);
+        expect(call.mute.syncing$.value).toBe(false);
+        expect(
+          vi
+            .mocked(call.track.setEnabled)
+            .mock.calls.filter(([enabled]) => !enabled),
+        ).toHaveLength(2);
+        expect(
+          vi
+            .mocked(call.track.setEnabled)
+            .mock.calls.filter(([enabled]) => enabled),
+        ).toHaveLength(route === "track" ? 1 : 0);
+        expect(call.participation.publish).toHaveBeenCalledTimes(
+          route === "publication" ? 1 : 0,
+        );
+      },
+    );
+
+    it.each([false, true])(
+      "reapplies saved intent %s on eligibility restoration after protective Off fails",
+      async (enabled) => {
+        const call = captureCall(source);
+        call.tracks$.next([call.track]);
+        await flushPromises();
+        call.mute.setEnabled$.value?.(true);
+        await flushPromises();
+        let attempts = 0;
+        const failures = enabled ? 1 : 2;
+        vi.mocked(call.track.setEnabled)
+          .mockClear()
+          .mockImplementation(async (target) => {
+            if (!target && ++attempts <= failures)
+              return Promise.reject(
+                new Error("Mute failed with unknown state"),
+              );
+            call.muted$.next(!target);
+            return Promise.resolve(target);
+          });
+        if (!enabled) {
+          call.mute.setEnabled$.value?.(false);
+          await flushPromises();
+        }
+        const available = call.available$.value;
+        call.available$.next(new Map());
+        await flushPromises();
+        expect(call.mute.enabled$.value).toBe(false);
+        expect(call.mute.setEnabled$.value).toBeNull();
+        expect(call.muted$.value).toBe(false);
+        call.available$.next(available);
+        await flushPromises();
+        expect(call.track.setEnabled).toHaveBeenLastCalledWith(enabled);
+        expect(call.muted$.value).toBe(!enabled);
+        expect(call.mute.enabled$.value).toBe(enabled);
+        expect(call.mute.setEnabled$.value).toBeTypeOf("function");
+        expect(call.mute.syncing$.value).toBe(false);
+      },
+    );
+
+    it("replies with current Off when a queued host request is rejected after eligibility changes", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      const pending = Promise.withResolvers<void>();
+      vi.mocked(call.track.setEnabled).mockImplementation(async (enabled) => {
+        await pending.promise;
+        call.muted$.next(!enabled);
+        return enabled;
+      });
+      const reply = vi.fn();
+      let requested = false;
+      call.mute.syncing$.subscribe((syncing) => {
+        if (!syncing || requested) return;
+        requested = true;
+        call.available$.next(new Map());
+        call.deviceMute$.next({
+          data:
+            source === "microphone"
+              ? { audio_enabled: true }
+              : { video_enabled: true },
+          reply,
+        });
+      });
+      call.mute.setEnabled$.value?.(false);
+      expect(reply).toHaveBeenCalledExactlyOnceWith({
+        audio_enabled: false,
+        video_enabled: false,
+      });
+      pending.resolve();
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(false);
+      expect(call.muted$.value).toBe(true);
+    });
+
     it("allows the published track to arrive before enable settles", async () => {
       const call = captureCall(source);
       const publication = Promise.withResolvers<typeof call.track>();
@@ -493,7 +842,38 @@ describe.each(["microphone", "camera"] as const)(
   },
 );
 
-function captureCall(source: "microphone" | "camera") {
+function captureCall(
+  source: "microphone" | "camera",
+  options: {
+    initiallyEnabled?: boolean;
+    prepare?: (
+      fixture: ReturnType<typeof captureFixture>,
+    ) => ReturnType<typeof captureJoinPlan>;
+  } = {},
+) {
+  const call = captureFixture(source, options.initiallyEnabled ?? false);
+  const plan = options.prepare?.(call);
+  createCallViewModel$(
+    call.scope,
+    call.participation,
+    call.matrixRoom,
+    call.mediaDevices,
+    call.muteStates,
+    {
+      encryptionSystem: { kind: E2eeType.PER_PARTICIPANT },
+      captureJoin: plan?.seeds,
+      windowSize$: constant({ width: 1000, height: 800 }),
+    },
+    constant({}),
+    constant({}),
+  );
+  return call;
+}
+
+function captureFixture(
+  source: "microphone" | "camera",
+  initiallyEnabled: boolean,
+) {
   const scope = testScope();
   const notifyDeviceMute = vi.fn(async () => {});
   const deviceMute$ = new Subject<
@@ -511,7 +891,10 @@ function captureCall(source: "microphone" | "camera") {
   const muteStates = new MuteStates(
     scope,
     mediaDevices,
-    { audioEnabled: false, videoEnabled: false },
+    {
+      audioEnabled: initiallyEnabled && source === "microphone",
+      videoEnabled: initiallyEnabled && source === "camera",
+    },
     hostBridge,
   );
   const tracks$ = new BehaviorSubject<
@@ -527,19 +910,6 @@ function captureCall(source: "microphone" | "camera") {
     userId: localRtcMember.userId,
     deviceId: localRtcMember.deviceId,
   });
-  createCallViewModel$(
-    scope,
-    participation,
-    mockMatrixRoom({ client, getMembersWithMembership: () => [] }),
-    mediaDevices,
-    muteStates,
-    {
-      encryptionSystem: { kind: E2eeType.PER_PARTICIPANT },
-      windowSize$: constant({ width: 1000, height: 800 }),
-    },
-    constant({}),
-    constant({}),
-  );
   const muted$ = new BehaviorSubject(false);
   const createTrack = (id: string) => {
     const properties = {
@@ -555,6 +925,8 @@ function captureCall(source: "microphone" | "camera") {
       : mockVideoTrack(properties);
   };
   return {
+    scope,
+    matrixRoom: mockMatrixRoom({ client, getMembersWithMembership: () => [] }),
     mute: source === "microphone" ? muteStates.audio : muteStates.video,
     track: createTrack("original"),
     createTrack,
@@ -567,4 +939,40 @@ function captureCall(source: "microphone" | "camera") {
     notifyDeviceMute,
     deviceMute$,
   };
+}
+
+async function partiallyFailOn(
+  call: ReturnType<typeof captureCall>,
+  route: "publication" | "track",
+  correction: "none" | "unknown" | "refused",
+): Promise<void> {
+  if (route === "track") {
+    call.tracks$.next([call.track]);
+    await flushPromises();
+  }
+  let attempts = 0;
+  vi.mocked(call.track.setEnabled)
+    .mockClear()
+    .mockImplementation(async (enabled) => {
+      if (enabled) {
+        call.muted$.next(false);
+        return Promise.reject(new Error("Failed after enabling capture"));
+      }
+      attempts++;
+      if (attempts === 1 && correction === "unknown")
+        return Promise.reject(new Error("Corrective mute failed"));
+      if (attempts === 1 && correction === "refused")
+        return Promise.resolve(true);
+      call.muted$.next(true);
+      return Promise.resolve(false);
+    });
+  if (route === "publication") {
+    vi.mocked(call.participation.publish).mockImplementation(async () => {
+      call.muted$.next(false);
+      call.tracks$.next([call.track]);
+      return Promise.reject(new Error("Failed after enabling capture"));
+    });
+  }
+  call.mute.setEnabled$.value?.(true);
+  await flushPromises();
 }

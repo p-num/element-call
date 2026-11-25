@@ -205,9 +205,11 @@ describe("Explicit selection", () => {
       nullHostBridge,
     );
     const handler = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
+    const track = { setEnabled: handler };
     mute.video.bindCapture({
-      initialTrack: { setEnabled: handler },
-      publish: async () => handler(true),
+      initialTrack: track,
+      seed: mute.video.captureJoinDecision(),
+      publish: async () => ({ track, enabled: await handler(true) }),
     });
     mute.video.setEnabled$.value?.(false);
     await flushPromises();

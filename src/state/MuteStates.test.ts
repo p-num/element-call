@@ -265,14 +265,24 @@ describe("MuteState", () => {
       constant(false),
     );
     const pending = Promise.withResolvers<boolean>();
-    const old = mute.bindCapture({ publish: async () => pending.promise });
+    const oldTrack = {
+      setEnabled: vi.fn(async (enabled: boolean) => Promise.resolve(enabled)),
+    };
+    const old = mute.bindCapture({
+      publish: async () => ({
+        track: oldTrack,
+        enabled: await pending.promise,
+      }),
+    });
     mute.setEnabled$.value?.(true);
     mute.setEnabled$.value?.(false);
     old.dispose();
     const current = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
+    const currentTrack = { setEnabled: current };
     mute.bindCapture({
-      initialTrack: { setEnabled: current },
-      publish: async () => Promise.resolve(true),
+      initialTrack: currentTrack,
+      publish: async () =>
+        Promise.resolve({ track: currentTrack, enabled: true }),
     });
     await flushPromises();
     mute.setEnabled$.value?.(true);
@@ -716,8 +726,10 @@ function bindHandler<Label, Selected>(
   mute: MuteState<Label, Selected>,
   handler: (enabled: boolean) => Promise<boolean>,
 ): void {
+  const track = { setEnabled: handler };
   mute.bindCapture({
-    initialTrack: { setEnabled: handler },
-    publish: async () => handler(true),
+    initialTrack: track,
+    seed: mute.captureJoinDecision(),
+    publish: async () => ({ track, enabled: await handler(true) }),
   });
 }
