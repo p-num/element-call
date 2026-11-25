@@ -13,7 +13,7 @@ import {
   type LocalVideoMediaTrack,
 } from "@element-hq/matrixrtc-sdk";
 
-import { createCallViewModel$ } from "./CallViewModel";
+import { createCallViewModel$, initialPublishRequests } from "./CallViewModel";
 import { MuteStates } from "../MuteStates";
 import { type DeviceLabel } from "../MediaDevices";
 import { constant } from "../Behavior";
@@ -170,6 +170,171 @@ describe.each(["microphone", "camera"] as const)(
       expect(replacement.setEnabled).toHaveBeenCalledWith(false);
       await flushPromises();
       expect(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+    });
+
+    it("excludes accepted lobby Off from initial publications while its acknowledgment is pending", async () => {
+      const input = {
+        available$: constant(
+          new Map<string, DeviceLabel>([
+            ["input", { type: "name", name: "Input" }],
+          ]),
+        ),
+        selected$: constant(undefined),
+        select: vi.fn(),
+      };
+      const mediaDevices = mockMediaDevices({
+        audioInput: input,
+        videoInput: input,
+      });
+      const muteStates = new MuteStates(
+        testScope(),
+        mediaDevices,
+        {
+          audioEnabled: source === "microphone",
+          videoEnabled: source === "camera",
+        },
+        nullHostBridge,
+      );
+      const mute =
+        source === "microphone" ? muteStates.audio : muteStates.video;
+      mute.setEnabled$.value?.(false);
+      expect(mute.enabled$.value).toBe(true);
+      expect(initialPublishRequests(muteStates, mediaDevices, {})).toEqual([]);
+      await flushPromises();
+    });
+
+    it("reports a successful current protection after an earlier Off was refused", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      vi.mocked(call.track.setEnabled).mockResolvedValue(true);
+      call.mute.setEnabled$.value?.(false);
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+      const replacement = call.createTrack("replacement");
+      call.notifyDeviceMute.mockClear();
+      call.tracks$.next([replacement]);
+      await flushPromises();
+      expect(replacement.setEnabled).toHaveBeenCalledWith(false);
+      expect(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+      expect(call.notifyDeviceMute).toHaveBeenLastCalledWith({
+        audio_enabled: false,
+        video_enabled: false,
+      });
+    });
+
+    it("excludes accepted Off from the next join after its mute effect is refused", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      vi.mocked(call.track.setEnabled).mockResolvedValue(true);
+      call.mute.setEnabled$.value?.(false);
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+      expect(
+        initialPublishRequests(call.muteStates, call.mediaDevices, {}),
+      ).toEqual([]);
+    });
+
+    it("mutes a known track when Off follows publication rejection after track arrival", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      call.mute.setEnabled$.value?.(true);
+      call.tracks$.next([call.track]);
+      expect(call.track.setEnabled).not.toHaveBeenCalled();
+      publication.reject(new Error("Failed after enabling capture"));
+      await flushPromises();
+      call.mute.setEnabled$.value?.(false);
+      await flushPromises();
+      expect(call.track.setEnabled).toHaveBeenCalledWith(false);
+      expect(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+    });
+
+    it("waits for current-track confirmation after an old wrapper's enable succeeds", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      const oldEnable = Promise.withResolvers<void>();
+      vi.mocked(call.track.setEnabled).mockImplementation(async (enabled) => {
+        await oldEnable.promise;
+        call.muted$.next(!enabled);
+        return enabled;
+      });
+      call.mute.setEnabled$.value?.(true);
+      const newMuted$ = new BehaviorSubject(true);
+      const freshEnable = Promise.withResolvers<void>();
+      const properties = {
+        id: "new-publisher",
+        muted$: newMuted$,
+        setEnabled: vi.fn(async (enabled: boolean) => {
+          await freshEnable.promise;
+          newMuted$.next(!enabled);
+          return enabled;
+        }),
+      };
+      const replacement =
+        source === "microphone"
+          ? mockAudioTrack(properties)
+          : mockVideoTrack(properties);
+      call.tracks$.next([replacement]);
+      oldEnable.resolve();
+      await flushPromises();
+      expect(replacement.setEnabled).toHaveBeenCalledWith(true);
+      expect(call.mute.enabled$.value).toBe(false);
+      expect(newMuted$.value).toBe(true);
+      freshEnable.resolve();
+      await flushPromises();
+      expect(newMuted$.value).toBe(false);
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
+    it("ignores a previous replacement's mute result until the current track acknowledges Off", async () => {
+      const call = captureCall(source);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      vi.mocked(call.track.setEnabled).mockResolvedValue(true);
+      call.mute.setEnabled$.value?.(false);
+      await flushPromises();
+      const previous = Promise.withResolvers<void>();
+      const current = Promise.withResolvers<void>();
+      const trackFor = (id: string, done: Promise<void>) => {
+        const muted$ = new BehaviorSubject(false);
+        const properties = {
+          id,
+          muted$,
+          setEnabled: vi.fn(async (enabled: boolean) => {
+            await done;
+            muted$.next(!enabled);
+            return enabled;
+          }),
+        };
+        return source === "microphone"
+          ? mockAudioTrack(properties)
+          : mockVideoTrack(properties);
+      };
+      const old = trackFor("previous-publisher", previous.promise);
+      const replacement = trackFor("current-publisher", current.promise);
+      call.tracks$.next([old]);
+      call.tracks$.next([replacement]);
+      previous.resolve();
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+      expect(replacement.muted$.value).toBe(false);
+      current.resolve();
+      await flushPromises();
+      expect(replacement.muted$.value).toBe(true);
       expect(call.mute.enabled$.value).toBe(false);
     });
 
@@ -361,6 +526,8 @@ function captureCall(source: "microphone" | "camera") {
     createTrack,
     muted$,
     participation,
+    muteStates,
+    mediaDevices,
     tracks$,
     available$,
     notifyDeviceMute,
