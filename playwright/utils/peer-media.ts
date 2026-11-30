@@ -11,7 +11,7 @@ export type PeerMediaWindow = Awaited<
   ReturnType<ReturnType<typeof observeInboundTracks>["sample"]>
 >;
 
-/** Samples decoded tracks in a receiving realm with one remote participant. Install before joining. */
+/** Samples decoded inbound tracks in a realm with one transmitting peer. Install before joining. */
 export async function withPeerMedia(
   receiver: Frame,
   run: (

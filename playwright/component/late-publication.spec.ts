@@ -45,7 +45,7 @@ for (const source of ["microphone", "camera"] as const) {
     await expect(receiver.getByTestId("lobby_joinCall")).toBeVisible({
       timeout: 60_000,
     });
-    // The probe sees both panes' peer connections. Only the sender may transmit.
+    // The probe sees both panes' peer connections.
     await setSwitch(mediaSwitch(receiver, "microphone"), false);
     await setSwitch(mediaSwitch(receiver, "camera"), false);
     await observeCall(page.mainFrame(), source, recordPhase, async (peer) => {
@@ -63,7 +63,7 @@ for (const source of ["microphone", "camera"] as const) {
       await expect(layout).toHaveAttribute("data-layout", "one-on-one-desktop");
       await sender.getByTestId("incall_leave").click();
       await expect(
-        entries.filter({ hasText: "→ notifyHungUp" }).first(),
+        entries.filter({ hasText: "→ close" }).first(),
       ).toBeVisible();
       await sender.getByRole("button", { name: "Mount", exact: true }).click();
       await expect(sender.getByTestId("lobby_joinCall")).toBeVisible();

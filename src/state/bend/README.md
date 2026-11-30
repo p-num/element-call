@@ -35,13 +35,13 @@ Verification regenerates the committed module in a temporary directory and compa
 
 `LAWS.bend` checks the production `step` and `view` across these transitions.
 
-- Arbitrary pending work and feedback still produce an immediate Off on a new denied track. The held-publication trace checks this after a real On and superseding Off.
+- Arbitrary pending work and feedback still produce an immediate Off on a new denied track. The held-publication trace checks this after On and superseding Off inputs to `step`.
 - The general stale-receipt law covers any position in the ledger. Its premises use the production lookup and authority calculation. Event sequences also derive the loss of authority through Set, eligibility change, ordinary track replacement, A→B→A, publication replacement, and successive protective writes.
 - Both completion orders preserve reporting and admit a fresh On only after both renderer writes drain. Other laws cover current refusal, partial failure, one corrective Off, an explicit retry after continued uncertainty, and restoration of saved intent.
 - Join traces cover pending and refused Off, a stable On seed, pending lobby On, and changes after seed selection. Publication traces cover matching and mismatched wrappers in both notification orders.
 - Stale controls, retired track notifications, missing or duplicate tickets, and events after End are inert.
 
-The ordering traces use consecutive ticket numbers allocated by the actual transitions. The laws quantify over the stated outcomes, wrapper handles, and state fields. SDK promise liveness requires a separate guarantee from the SDK.
+The ordering traces use consecutive ticket numbers allocated by the actual transitions. The laws quantify over the stated outcomes, wrapper handles, and state fields.
 
 To exercise the imported policy inside a locally built embedded renderer, reserve the workspace build slot and supply a new output directory.
 
@@ -61,4 +61,4 @@ A queued publication receipt retains its actual wrapper until the outcome is mat
 
 A handler identifies one new RTC participation. Binding a successor retires its predecessor's ledger while preserving monotonic ticket allocation. The current production join paths create a new participation. Reusing an existing participation requires keeping its binding. In `LocalMedia.ts`, `setEnabled` captures a publisher before awaiting, and different track wrappers may address the same media source. Keeping pending writes across wrapper changes accounts for both behaviors.
 
-SDK-owned initial and reconnect publications have no paired per-source completion receipt at this boundary. `Publisher.start()` can request microphone and camera together and retry microphone alone. Bend controls the initial seed and the next observable track. Its drain covers commands issued by this renderer. An unannounced publisher change, capture before a wrapper is available, and a promise that never settles lie outside those guarantees. The local tests observe command delivery and fake-track acknowledgments. Remote transmission requires a separate receiver or device measurement.
+SDK-owned initial and reconnect publications have no paired per-source completion receipt at this boundary. `Publisher.start()` can request microphone and camera together and retry microphone alone. Bend controls the initial seed and the next observable track. Its drain covers commands issued by this renderer. An unannounced publisher change, capture before a wrapper is available, and a promise that never settles lie outside those guarantees. Unit tests observe command delivery and fake-track acknowledgments. The [peer regression protocol](../../../docs/testing-capture-mute.md) checks decoded synthetic media through real local services in standalone, widget, and component. Physical interruption recovery requires device measurement.
