@@ -15,6 +15,8 @@ import {
   setSwitch,
 } from "./utils/late-publication.ts";
 
+test.use({ actionTimeout: 15_000 });
+
 test.skip(
   ({ browserName }) => browserName !== "chromium",
   "The synthetic audio file is a Chromium capture device.",

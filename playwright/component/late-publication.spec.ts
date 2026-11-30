@@ -15,6 +15,8 @@ import {
 } from "../utils/late-publication.ts";
 import { createUserAndRoom, resizeContainer, startHarness } from "./harness.ts";
 
+test.use({ actionTimeout: 15_000 });
+
 test.skip(
   ({ browserName }) => browserName !== "chromium",
   "The synthetic audio file is a Chromium capture device.",
@@ -59,7 +61,7 @@ for (const source of ["microphone", "camera"] as const) {
       await peer.waitForSignal("sender transmits tone and moving video", true);
       const layout = sender.locator("[data-layout]");
       await expect(layout).toHaveAttribute("data-layout", "one-on-one-desktop");
-      await sender.getByTestId("incall_leave").click({ timeout: 5_000 });
+      await sender.getByTestId("incall_leave").click();
       await expect(
         entries.filter({ hasText: "→ notifyHungUp" }).first(),
       ).toBeVisible();

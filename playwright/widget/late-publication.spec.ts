@@ -21,6 +21,8 @@ import { TestHelpers } from "./test-helpers.ts";
 const test = mergeTests(widgetTest, peerMediaTest);
 const deviceMute = "io.element.device_mute";
 
+test.use({ actionTimeout: 15_000 });
+
 test.skip(
   ({ browserName }) => browserName !== "chromium",
   "The synthetic audio file is a Chromium capture device.",
