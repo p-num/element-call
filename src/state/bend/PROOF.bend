@@ -211,13 +211,23 @@ def drain_preserves_reporting(+d: P.Decision, +a: P.Access, b: P.Binding, +f: P.
     case P.Decision{_, _} P.Access{_, _} Con{_, _} _:
       {==}
 
-def obsolete_preserves_reporting(+write: P.Write, +d: P.Decision, +a: P.Access, +b: P.Binding, +f: P.Feedback, n: Nat, +pending: +List<P.Write>, owed: Bool, outcome: P.Outcome) -> {L.reporting(L.after(P.obsolete(write, outcome, P.Active{d, a, b, f, P.Work{n, pending, owed}}))) == L.Reporting{d, a, f} : L.Reporting}:
+def stale_return_preserves_reporting(track: Nat, +d: P.Decision, +a: P.Access, +b: P.Binding, +f: P.Feedback, +n: Nat, +pending: +List<P.Write>, +owed: Bool, +due: Bool) -> {L.reporting(L.after(P.stale_return(track, P.Active{d, a, b, f, P.Work{n, pending, owed}}, due))) == L.Reporting{d, a, f} : L.Reporting}:
+  match track:
+    case 0n:
+      drain_preserves_reporting(d, a, b, f, n, pending, due)
+    case 1n+_:
+      match d a b:
+        case P.Decision{_, _} P.Access{_, _} P.Binding{_, _, _, _}:
+          {==}
+
+def obsolete_preserves_reporting(+write: P.Write, +d: P.Decision, +a: P.Access, +b: P.Binding, +f: P.Feedback, n: Nat, +pending: +List<P.Write>, +owed: Bool, +outcome: P.Outcome) -> {L.reporting(L.after(P.obsolete(write, outcome, P.Active{d, a, b, f, P.Work{n, pending, owed}}))) == L.Reporting{d, a, f} : L.Reporting}:
   match write d a:
-    case P.Write{_, _, _, _, _, _, enabled} P.Decision{intent, rev} P.Access{eligible, epoch}:
+    case P.Write{id, revision, issued_epoch, h, source, start, +enabled} P.Decision{intent, rev} P.Access{eligible, epoch}:
       +target = P.permission(intent) && eligible
       unknown = P.empty(pending) && P.needs_write(b, f, target)
       due = owed || Bool.xor(enabled, target) || Bool.not(P.agrees(outcome, target)) || unknown
-      drain_preserves_reporting(P.Decision{intent, rev}, P.Access{eligible, epoch}, b, f, n, pending, due)
+      entry = {P.Write{id, revision, issued_epoch, h, source, start, enabled} : P.Write}
+      stale_return_preserves_reporting(P.protectable_return(target, b, entry, outcome), P.Decision{intent, rev}, P.Access{eligible, epoch}, b, f, n, pending, owed, due)
 
 def L.stale_keeps_reporting(d, a, b, f, n, entries, owed, ticket, outcome, rest, write, found, stale):
   -s = {P.Active{d, a, b, f, P.Work{n, entries, owed}} : P.Session}
@@ -255,4 +265,101 @@ def L.obsolete_completion_after_restoration_cannot_report(outcome):
   {==}
 
 def L.ended_is_inert(event):
+  {==}
+
+def L.returned_track_gets_off_before_notification(t, old_value):
+  {==}
+
+def L.seeded_off_reports_before_notification():
+  {==}
+
+def L.seeded_off_skips_publication():
+  {==}
+
+def L.next_seeded_toggle_can_publish():
+  {==}
+
+def L.protecting_return_holds_actuator(t, old_value):
+  {==}
+
+def L.unknown_return_protection_stops():
+  {==}
+
+def L.unknown_return_protection_allows_explicit_off_retry():
+  {==}
+
+def L.refusal_of_return_protection_allows_explicit_off_retry():
+  {==}
+
+def L.protection_before_announcement_keeps_reporting(value):
+  {==}
+
+def L.matching_announcement_after_protection_reports(value):
+  match value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.matching_announcement_preserves_live_protection():
+  {==}
+
+def L.protection_after_matching_announcement_reports(value):
+  match value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.replacement_before_protection_keeps_reporting(value):
+  {==}
+
+def L.replacement_after_protection_requires_own_mute(value):
+  {==}
+
+def L.current_on_waits_for_return_protection():
+  {==}
+
+def L.drained_return_protection_grants_current_on(old):
+  {==}
+
+def L.new_on_discards_unannounced_observation(old_value):
+  match old_value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.fresh_on_succeeds_on_retained_actuator(old_value):
+  match old_value:
+    case True{}:
+      {==}
+    case False{}:
+      {==}
+
+def L.forced_loss_discards_unannounced_observation():
+  {==}
+
+def L.removed_notification_prevents_return_adoption(t, value):
+  {==}
+
+def L.retired_handler_prevents_return_adoption(t, value):
+  {==}
+
+def L.duplicate_publication_cannot_replace_actuator(t, value):
+  {==}
+
+def L.teardown_releases_actuator():
+  {==}
+
+def L.returned_protection_keeps_pending_writes(prior, t, old):
+  {==}
+
+def L.wrong_publisher_cannot_supply_actuator(t, old):
+  {==}
+
+def L.intervening_incarnation_cannot_adopt_return(inc, t, old):
+  {==}
+
+def L.ineligible_return_protects_saved_on(t, old_value):
   {==}

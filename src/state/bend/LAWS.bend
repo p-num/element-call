@@ -363,3 +363,131 @@ law obsolete_completion_after_restoration_cannot_report:
 law ended_is_inert:
   for event: P.MuteEvent
   {P.step(P.Ended{}, event) == P.Transition{P.Ended{}, P.Idle{}, None{}} : P.Transition}
+
+def returned_while_off(t: Nat, old_value: Bool) -> P.Transition:
+  settle(set(publishing(), False{}), 1n, P.Published{t, old_value})
+
+law returned_track_gets_off_before_notification:
+  for +t: Nat
+  for old_value: Bool
+  {effect(returned_while_off(1n+t, old_value)) == Effect{False{}, False{}, P.SetTrack{2n, 1n, 1n+t, False{}}} : Effect}
+
+def first_join_toggle() -> P.Transition:
+  P.step(joined(True{}), P.Toggle{1n})
+
+law seeded_off_reports_before_notification:
+  {P.view(after(first_join_toggle())) == P.View{False{}, False{}, 1n, P.JoinDecision{2n, False{}}} : P.View}
+
+law seeded_off_skips_publication:
+  {effect(first_join_toggle()) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law next_seeded_toggle_can_publish:
+  {effect(P.step(after(first_join_toggle()), P.Toggle{1n})) == Effect{False{}, True{}, P.PublishOn{1n, 1n}} : Effect}
+
+def protecting_return() -> P.State:
+  after(returned_while_off(1n, True{}))
+
+def returned_observation(value: Bool) -> P.State:
+  after(settle(protecting_return(), 2n, P.Observed{value}))
+
+law protecting_return_holds_actuator:
+  for +t: Nat
+  for old_value: Bool
+  {P.actuator(after(returned_while_off(1n+t, old_value))) == 1n+t : Nat}
+
+law unknown_return_protection_stops:
+  {effect(settle(protecting_return(), 2n, P.Unknown{})) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law unknown_return_protection_allows_explicit_off_retry:
+  {effect(P.step(after(settle(protecting_return(), 2n, P.Unknown{})), P.Set{1n, False{}})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n, False{}}} : Effect}
+
+law refusal_of_return_protection_allows_explicit_off_retry:
+  {effect(P.step(returned_observation(True{}), P.Set{1n, False{}})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 1n, False{}}} : Effect}
+
+law protection_before_announcement_keeps_reporting:
+  for value: Bool
+  {effect(settle(protecting_return(), 2n, P.Observed{value})) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law matching_announcement_after_protection_reports:
+  for +value: Bool
+  {effect(P.step(returned_observation(value), P.TrackChanged{1n, 1n})) == Effect{value, False{}, P.Idle{}} : Effect}
+
+law matching_announcement_preserves_live_protection:
+  {effect(P.step(protecting_return(), P.TrackChanged{1n, 1n})) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law protection_after_matching_announcement_reports:
+  for +value: Bool
+  {effect(settle(track(protecting_return(), 1n), 2n, P.Observed{value})) == Effect{value, False{}, P.Idle{}} : Effect}
+
+law replacement_before_protection_keeps_reporting:
+  for value: Bool
+  {effect(settle(track(protecting_return(), 2n), 2n, P.Observed{value})) == Effect{False{}, False{}, P.Idle{}} : Effect}
+
+law replacement_after_protection_requires_own_mute:
+  for value: Bool
+  {effect(P.step(returned_observation(value), P.TrackChanged{1n, 2n})) == Effect{False{}, False{}, P.SetTrack{3n, 1n, 2n, False{}}} : Effect}
+
+law current_on_waits_for_return_protection:
+  {effect(P.step(protecting_return(), P.Set{1n, True{}})) == Effect{False{}, True{}, P.Idle{}} : Effect}
+
+law drained_return_protection_grants_current_on:
+  for old: P.Outcome
+  {effect(settle(set(protecting_return(), True{}), 2n, old)) == Effect{False{}, True{}, P.SetTrack{3n, 1n, 1n, True{}}} : Effect}
+
+law new_on_discards_unannounced_observation:
+  for old_value: Bool
+  {effect(P.step(set(returned_observation(old_value), True{}), P.TrackChanged{1n, 1n})) == Effect{False{}, True{}, P.Idle{}} : Effect}
+
+law fresh_on_succeeds_on_retained_actuator:
+  for old_value: Bool
+  {effect(settle(track(set(returned_observation(old_value), True{}), 1n), 3n, P.Observed{True{}})) == Effect{True{}, True{}, P.Idle{}} : Effect}
+
+law forced_loss_discards_unannounced_observation:
+  {reporting(track(advance(returned_observation(True{}), P.Eligibility{True{}, True{}}), 1n)) == Reporting{P.Decision{P.Off{}, 4n}, P.Access{False{}, 2n}, P.Feedback{False{}, None{}}} : Reporting}
+
+def no_track_after_replacement() -> P.State:
+  track(track(set(publishing(), False{}), 2n), 0n)
+
+law removed_notification_prevents_return_adoption:
+  for +t: Nat
+  for value: Bool
+  {P.actuator(after(settle(no_track_after_replacement(), 1n, P.Published{1n+t, value}))) == 0n : Nat}
+
+law retired_handler_prevents_return_adoption:
+  for +t: Nat
+  for value: Bool
+  {P.actuator(after(settle(advance(set(publishing(), False{}), P.Attach{2n, 0n, None{}}), 1n, P.Published{1n+t, value}))) == 0n : Nat}
+
+law duplicate_publication_cannot_replace_actuator:
+  for +t: Nat
+  for value: Bool
+  {after(settle(protecting_return(), 1n, P.Published{1n+t, value})) == protecting_return() : P.State}
+
+law teardown_releases_actuator:
+  {P.actuator(advance(protecting_return(), P.End{})) == 0n : Nat}
+
+def pending_publication(handler: Nat, publisher: Nat, inc: Nat, prior: +List<P.Write>) -> P.State:
+  old = {P.Write{1n, 2n, 1n, publisher, 0n, 0n, True{}} : P.Write}
+  P.Live{P.Active{P.Decision{P.Off{}, 3n}, P.Access{True{}, 1n}, P.Binding{handler, 0n, inc, P.CurrentTrack{}}, P.Feedback{False{}, None{}}, P.Work{1n, old <> prior, True{}}}}
+
+law returned_protection_keeps_pending_writes:
+  for +prior: +List<P.Write>
+  for +t: Nat
+  for old: Bool
+  {after(settle(pending_publication(1n, 1n, 0n, prior), 1n, P.Published{1n+t, old})) == P.Live{P.Active{P.Decision{P.Off{}, 3n}, P.Access{True{}, 1n}, P.Binding{1n, 1n+t, 1n, P.Provisional{None{}}}, P.Feedback{False{}, None{}}, P.Work{2n, P.Write{2n, 3n, 1n, 1n, 1n+t, 1n, False{}} <> prior, Bool.not(P.empty(prior))}}} : P.State}
+
+law wrong_publisher_cannot_supply_actuator:
+  for +t: Nat
+  for old: Bool
+  {P.actuator(after(settle(pending_publication(2n, 1n, 0n, Nil{}), 1n, P.Published{1n+t, old}))) == 0n : Nat}
+
+law intervening_incarnation_cannot_adopt_return:
+  for +inc: Nat
+  for +t: Nat
+  for old: Bool
+  {P.actuator(after(settle(pending_publication(1n, 1n, 1n+inc, Nil{}), 1n, P.Published{1n+t, old}))) == 0n : Nat}
+
+law ineligible_return_protects_saved_on:
+  for +t: Nat
+  for old_value: Bool
+  {effect(settle(advance(publishing(), P.Eligibility{True{}, True{}}), 1n, P.Published{1n+t, old_value})) == Effect{False{}, False{}, P.SetTrack{2n, 1n, 1n+t, False{}}} : Effect}

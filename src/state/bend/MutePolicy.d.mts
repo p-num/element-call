@@ -63,6 +63,7 @@ declare const policy: {
     command: MuteCommand;
     accepted: { $: "Some"; value: boolean } | { $: "None" };
   };
+  actuator(state: MutePolicyState): number;
   view(state: MutePolicyState): MuteView;
 };
 

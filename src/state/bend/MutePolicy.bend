@@ -27,7 +27,7 @@ type Binding is Data:
 type TrackState is Data:
   Snapshot{}
   CurrentTrack{}
-  AwaitingMatch{enabled: Bool}
+  Provisional{observation: Maybe<&2, Bool>}
 
 type Feedback is Data:
   Feedback{reported: Bool, confidence: Maybe<&2, Bool>}
@@ -107,10 +107,17 @@ def initial(default_on: Bool) -> State:
 
 def awaiting(slot: TrackState) -> Bool:
   match slot:
-    case AwaitingMatch{_}:
+    case Provisional{_}:
       True{}
     case _:
       False{}
+
+def actuator(state: State) -> Nat:
+  match state:
+    case Live{Active{_, _, Binding{_, track, _, _}, _, _}}:
+      track
+    case Ended{}:
+      0n
 
 def view(state: State) -> View:
   match state:
@@ -136,11 +143,29 @@ def command(handler: Nat, track: Nat, +ticket: Nat, enabled: Bool) -> Command:
     case 1n+h 1n+t:
       SetTrack{ticket, 1n+h, 1n+t, enabled}
 
+def retire_receipt(slot: TrackState) -> TrackState:
+  match slot:
+    case Provisional{_}:
+      Provisional{None{}}
+    case _:
+      slot
+
+def snapshot(b: Binding) -> Binding:
+  Binding{h, t, inc, slot} = b
+  Binding{h, t, inc, retire_receipt(slot)}
+
+def writing_track(slot: TrackState) -> TrackState:
+  match slot:
+    case Provisional{_}:
+      Provisional{None{}}
+    case _:
+      CurrentTrack{}
+
 def issue(s: Session, +enabled: Bool, repair: Bool) -> Transition:
-  Active{Decision{intent, +rev}, Access{eligible, +epoch}, Binding{+h, +t, +inc, _}, f, Work{last, pending, _}} = s
+  Active{Decision{intent, +rev}, Access{eligible, +epoch}, Binding{+h, +t, +inc, slot}, f, Work{last, pending, _}} = s
   +id = {1n+last : Nat}
   entry = {Write{id, rev, epoch, h, t, inc, enabled} : Write}
-  next = {Active{Decision{intent, rev}, Access{eligible, epoch}, Binding{h, t, inc, CurrentTrack{}}, f, Work{id, entry <> pending, repair}} : Session}
+  next = {Active{Decision{intent, rev}, Access{eligible, epoch}, Binding{h, t, inc, writing_track(slot)}, f, Work{id, entry <> pending, repair}} : Session}
   Transition{Live{next}, command(h, t, id, enabled), None{}}
 
 def apply(target: Bool, +s: Session, repair: Bool) -> Transition:
@@ -177,12 +202,19 @@ def matches(confidence: Maybe<&2, Bool>, enabled: Bool) -> Bool:
 
 def needs_write(b: Binding, f: Feedback, +enabled: Bool) -> Bool:
   match b f:
-    case Binding{_, _, _, AwaitingMatch{_}} _:
-      Bool.not(enabled)
+    case Binding{_, _, _, Provisional{observation}} _:
+      Bool.not(matches(observation, enabled))
     case Binding{_, 0n, _, _} Feedback{reported, _}:
       Bool.xor(reported, enabled)
     case Binding{_, 1n+_, _, _} Feedback{_, confidence}:
       Bool.not(matches(confidence, enabled))
+
+def choice_feedback(enabled: Bool, b: Binding, f: Feedback) -> Feedback:
+  match enabled b:
+    case False{} Binding{1n+_, 0n, _, _}:
+      Feedback{False{}, None{}}
+    case _ _:
+      f
 
 def replace_choice(change: Bool, +s: Session, +enabled: Bool) -> Transition:
   match change:
@@ -192,8 +224,9 @@ def replace_choice(change: Bool, +s: Session, +enabled: Bool) -> Transition:
       Active{Decision{+intent, rev}, a, +b, +f, Work{n, +entries, prior}} = s
       rearm = enabled && wants_on(intent) && Bool.not(permission(intent))
       +busy = Bool.not(empty(entries))
-      +due = prior || busy || rearm || needs_write(b, f, enabled)
-      +next = {Active{Decision{choice(enabled, True{}), 1n+rev}, a, b, f, Work{n, entries, due}} : Session}
+      +binding = snapshot(b)
+      +due = prior || busy || rearm || needs_write(binding, f, enabled)
+      +next = {Active{Decision{choice(enabled, True{}), 1n+rev}, a, binding, choice_feedback(enabled, binding, f), Work{n, entries, due}} : Session}
       Bool.pick(Transition, Bool.not(enabled) && busy, protect(next, due), drain(next))
 
 def choose(+s: Session, +enabled: Bool) -> Transition:
@@ -209,17 +242,6 @@ def request(valid: Bool, +s: Session, enabled: Bool) -> Transition:
     case False{}:
       idle(s)
 
-def retire_receipt(slot: TrackState) -> TrackState:
-  match slot:
-    case AwaitingMatch{_}:
-      Snapshot{}
-    case _:
-      slot
-
-def snapshot(b: Binding) -> Binding:
-  Binding{h, t, inc, slot} = b
-  Binding{h, t, inc, retire_receipt(slot)}
-
 def lose(s: Session) -> Transition:
   Active{Decision{intent, rev}, Access{_, epoch}, b, _, Work{n, +entries, owed}} = s
   +due = owed || Bool.not(empty(entries))
@@ -229,6 +251,8 @@ def needs_restored_mute(b: Binding, confidence: Maybe<&2, Bool>) -> Bool:
   match b:
     case Binding{1n+_, 1n+_, _, CurrentTrack{}}:
       Bool.not(matches(confidence, False{}))
+    case Binding{1n+_, 1n+_, _, Provisional{observation}}:
+      Bool.not(matches(observation, False{}))
     case _:
       False{}
 
@@ -299,8 +323,11 @@ def different_track(s: Session, +track: Nat) -> Transition:
 
 def same_track(+s: Session) -> Transition:
   match s:
-    case Active{d, a, Binding{h, t, inc, AwaitingMatch{value}}, f, w}:
+    case Active{d, a, Binding{h, t, inc, Provisional{Some{value}}}, f, w}:
       idle(observed(Active{d, a, Binding{h, t, inc, CurrentTrack{}}, f, w}, value))
+    case Active{Decision{+intent, rev}, Access{+eligible, epoch}, Binding{h, t, inc, Provisional{None{}}}, f, Work{n, +entries, +due}}:
+      +next = {Active{Decision{intent, rev}, Access{eligible, epoch}, Binding{h, t, inc, CurrentTrack{}}, f, Work{n, entries, due}} : Session}
+      Bool.pick(Transition, empty(entries), arrived(permission(intent) && eligible, next, due), idle(next))
     case Active{Decision{+intent, rev}, Access{+eligible, epoch}, Binding{h, t, inc, Snapshot{}}, f, Work{n, entries, +due}}:
       arrived(permission(intent) && eligible, Active{Decision{intent, rev}, Access{eligible, epoch}, Binding{h, t, inc, CurrentTrack{}}, f, Work{n, entries, due}}, due)
     case _:
@@ -356,20 +383,44 @@ def agrees(outcome: Outcome, target: Bool) -> Bool:
     case _:
       False{}
 
-def obsolete(entry: Write, outcome: Outcome, +s: Session) -> Transition:
+# The receipt can supply an actuator even after it loses authority to report.
+def protectable_return(target: Bool, b: Binding, entry: Write, outcome: Outcome) -> Nat:
+  match target b entry outcome:
+    case False{} Binding{1n+handler, 0n, incarnation, _} Write{_, _, _, 1n+author, 0n, start, True{}} Published{track, _}:
+      Bool.pick(Nat, Nat.is_eq(handler, author) && Nat.is_eq(incarnation, start), track, 0n)
+    case _ _ _ _:
+      0n
+
+def stale_return(track: Nat, +s: Session, due: Bool) -> Transition:
+  match track:
+    case 0n:
+      schedule(s, due)
+    case 1n+t:
+      Active{d, a, Binding{h, _, inc, _}, f, Work{n, +entries, owed}} = s
+      issue(Active{d, a, Binding{h, 1n+t, 1n+inc, Provisional{None{}}}, f, Work{n, entries, owed}}, False{}, Bool.not(empty(entries)))
+
+def obsolete(+entry: Write, +outcome: Outcome, +s: Session) -> Transition:
   Write{_, _, _, _, _, _, enabled} = entry
-  Active{Decision{intent, _}, Access{eligible, _}, b, f, Work{_, pending, owed}} = s
+  Active{Decision{intent, _}, Access{eligible, _}, +b, f, Work{_, pending, owed}} = s
   +target = permission(intent) && eligible
   unconfirmed = empty(pending) && needs_write(b, f, target)
-  schedule(s, owed || Bool.xor(enabled, target) || Bool.not(agrees(outcome, target)) || unconfirmed)
+  due = owed || Bool.xor(enabled, target) || Bool.not(agrees(outcome, target)) || unconfirmed
+  stale_return(protectable_return(target, b, entry, outcome), s, due)
+
+def record_observation(+s: Session, value: Bool) -> Session:
+  match s:
+    case Active{d, a, Binding{h, t, inc, Provisional{_}}, f, w}:
+      Active{d, a, Binding{h, t, inc, Provisional{Some{value}}}, f, w}
+    case _:
+      observed(s, value)
 
 def complete(+s: Session, expected: Bool, +value: Bool) -> Transition:
   Active{_, _, _, _, Work{_, _, owed}} = s
-  schedule(observed(s, value), owed && Bool.not(Bool.xor(expected, value)))
+  schedule(record_observation(s, value), owed && Bool.not(Bool.xor(expected, value)))
 
 def buffer(s: Session, track: Nat, enabled: Bool) -> Transition:
   Active{d, a, Binding{h, _, inc, _}, f, w} = s
-  idle(Active{d, a, Binding{h, track, 1n+inc, AwaitingMatch{enabled}}, f, w})
+  idle(Active{d, a, Binding{h, track, 1n+inc, Provisional{Some{enabled}}}, f, w})
 
 def write_value(entry: Write) -> Bool:
   Write{_, _, _, _, _, _, enabled} = entry

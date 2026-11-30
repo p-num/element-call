@@ -73,6 +73,11 @@ function checkMutations(scratch) {
       rule: "Nat.is_eq(source, track) && Nat.is_eq(start, inc)",
       broken: "Nat.is_eq(source, track) && True{}",
     },
+    {
+      law: "returned_track_gets_off_before_notification",
+      rule: "Nat.is_eq(incarnation, start), track, 0n",
+      broken: "Nat.is_eq(incarnation, start), 0n, 0n",
+    },
   ];
   for (const { law, rule, broken } of mutations) {
     assert.equal(program.split(rule).length, 2, `Locate the rule for ${law}`);

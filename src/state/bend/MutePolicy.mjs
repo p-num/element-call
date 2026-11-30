@@ -226,10 +226,21 @@ function $initial(_default_on_0) {
 }
 
 function $awaiting(_slot_0) {
-  if (_slot_0.$ === "AwaitingMatch") {
+  if (_slot_0.$ === "Provisional") {
     return true;
   } else {
     return false;
+  }
+}
+
+function $actuator(_state_0) {
+  if (_state_0.$ === "Live") {
+    const _t_0 = _state_0["session"];
+    const _t_1 = _t_0["binding"];
+    const _track_0 = _t_1["track"];
+    return _track_0;
+  } else {
+    return 0;
   }
 }
 
@@ -278,6 +289,30 @@ function $command(_handler_0, _track_0, _ticket_0, _enabled_0) {
   }
 }
 
+function $retire_receipt(_slot_0) {
+  if (_slot_0.$ === "Provisional") {
+    return {$: "Provisional", "observation": {$: "None"}};
+  } else {
+    return _slot_0;
+  }
+}
+
+function $snapshot(_b_0) {
+  const _h_0 = _b_0["handler"];
+  const _t_0 = _b_0["track"];
+  const _inc_0 = _b_0["incarnation"];
+  const _slot_0 = _b_0["track_state"];
+  return {$: "Binding", "handler": _h_0, "track": _t_0, "incarnation": _inc_0, "track_state": $$retire_receipt(_slot_0)};
+}
+
+function $writing_track(_slot_0) {
+  if (_slot_0.$ === "Provisional") {
+    return {$: "Provisional", "observation": {$: "None"}};
+  } else {
+    return {$: "CurrentTrack"};
+  }
+}
+
 function $issue(_s_0, _enabled_0, _repair_0) {
   const _t_0 = _s_0["decision"];
   const _intent_0 = _t_0["intent"];
@@ -289,13 +324,14 @@ function $issue(_s_0, _enabled_0, _repair_0) {
   const _h_0 = _t_2["handler"];
   const _t_3 = _t_2["track"];
   const _inc_0 = _t_2["incarnation"];
+  const _slot_0 = _t_2["track_state"];
   const _f_0 = _s_0["feedback"];
   const _t_4 = _s_0["work"];
   const _last_0 = _t_4["issued"];
   const _pending_0 = _t_4["pending"];
   const _id_0 = nat_chk(_last_0 + 1);
   const _entry_0 = {$: "Write", "ticket": _id_0, "revision": _rev_0, "epoch": _epoch_0, "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "enabled": _enabled_0};
-  const _next_0 = {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": {$: "CurrentTrack"}}, "feedback": _f_0, "work": {$: "Work", "issued": _id_0, "pending": {$: "Con", "head": _entry_0, "tail": _pending_0}, "repair": _repair_0}};
+  const _next_0 = {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": $$writing_track(_slot_0)}, "feedback": _f_0, "work": {$: "Work", "issued": _id_0, "pending": {$: "Con", "head": _entry_0, "tail": _pending_0}, "repair": _repair_0}};
   return {$: "Transition", "state": {$: "Live", "session": _next_0}, "command": $$command(_h_0, _t_3, _id_0, _enabled_0), "accepted": {$: "None"}};
 }
 
@@ -418,20 +454,40 @@ function $needs_write(_b_0, _f_0, _enabled_0) {
   const _t_0 = _b_0["track"];
   if (_t_0 == 0) {
     const _t_1 = _b_0["track_state"];
-    if (_t_1.$ === "AwaitingMatch") {
-      return $Bool_not(_enabled_0);
+    if (_t_1.$ === "Provisional") {
+      const _observation_0 = _t_1["observation"];
+      return $Bool_not($$matches(_observation_0, _enabled_0));
     } else {
       const _reported_1 = _f_0["reported"];
       return (_reported_1 !== _enabled_0);
     }
   } else {
     const _t_2 = _b_0["track_state"];
-    if (_t_2.$ === "AwaitingMatch") {
-      return $Bool_not(_enabled_0);
+    if (_t_2.$ === "Provisional") {
+      const _observation_1 = _t_2["observation"];
+      return $Bool_not($$matches(_observation_1, _enabled_0));
     } else {
       const _confidence_1 = _f_0["confidence"];
       return $Bool_not($$matches(_confidence_1, _enabled_0));
     }
+  }
+}
+
+function $choice_feedback(_enabled_0, _b_0, _f_0) {
+  if (!_enabled_0) {
+    const _t_0 = _b_0["handler"];
+    if (_t_0 == 0) {
+      return _f_0;
+    } else {
+      const _t_1 = _b_0["track"];
+      if (_t_1 == 0) {
+        return {$: "Feedback", "reported": false, "confidence": {$: "None"}};
+      } else {
+        return _f_0;
+      }
+    }
+  } else {
+    return _f_0;
   }
 }
 
@@ -451,11 +507,12 @@ function $replace_choice(_change_0, _s_0, _enabled_0) {
     const _prior_0 = _t_1["repair"];
     const _rearm_0 = $$Bool_and($$Bool_and(_enabled_0, $$wants_on(_intent_0)), $$Bool_not($$permission(_intent_0)));
     const _busy_0 = $$Bool_not($$empty(_entries_0));
+    const _binding_0 = $$snapshot(_b_0);
     const _x_0 = (_prior_0 || _busy_0);
     const _x_1 = (_x_0 || _rearm_0);
-    const _x_2 = $$needs_write(_b_0, _f_0, _enabled_0);
+    const _x_2 = $$needs_write(_binding_0, _f_0, _enabled_0);
     const _due_0 = (_x_1 || _x_2);
-    const _next_0 = {$: "Active", "decision": {$: "Decision", "intent": $$choice(_enabled_0, true), "revision": nat_chk(_rev_0 + 1)}, "access": _a_0, "binding": _b_0, "feedback": _f_0, "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": _due_0}};
+    const _next_0 = {$: "Active", "decision": {$: "Decision", "intent": $$choice(_enabled_0, true), "revision": nat_chk(_rev_0 + 1)}, "access": _a_0, "binding": _binding_0, "feedback": $$choice_feedback(_enabled_0, _binding_0, _f_0), "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": _due_0}};
     return $Bool_pick($$Bool_and($$Bool_not(_enabled_0), _busy_0), $$protect(_next_0, _due_0), $$drain(_next_0));
   }
 }
@@ -487,22 +544,6 @@ function $request(_valid_0, _s_0, _enabled_0) {
   }
 }
 
-function $retire_receipt(_slot_0) {
-  if (_slot_0.$ === "AwaitingMatch") {
-    return {$: "Snapshot"};
-  } else {
-    return _slot_0;
-  }
-}
-
-function $snapshot(_b_0) {
-  const _h_0 = _b_0["handler"];
-  const _t_0 = _b_0["track"];
-  const _inc_0 = _b_0["incarnation"];
-  const _slot_0 = _b_0["track_state"];
-  return {$: "Binding", "handler": _h_0, "track": _t_0, "incarnation": _inc_0, "track_state": $$retire_receipt(_slot_0)};
-}
-
 function $lose(_s_0) {
   const _t_0 = _s_0["decision"];
   const _intent_0 = _t_0["intent"];
@@ -531,6 +572,9 @@ function $needs_restored_mute(_b_0, _confidence_0) {
       const _t_2 = _b_0["track_state"];
       if (_t_2.$ === "CurrentTrack") {
         return $Bool_not($$matches(_confidence_0, false));
+      } else if (_t_2.$ === "Provisional") {
+        const _observation_0 = _t_2["observation"];
+        return $Bool_not($$matches(_observation_0, false));
       } else {
         return false;
       }
@@ -708,22 +752,33 @@ function $same_track(_s_0) {
   const _t_3 = _t_2["track"];
   const _inc_0 = _t_2["incarnation"];
   const _t_4 = _t_2["track_state"];
-  if (_t_4.$ === "AwaitingMatch") {
-    const _value_0 = _t_4["enabled"];
-    const _f_0 = _s_0["feedback"];
-    const _w_0 = _s_0["work"];
-    return $idle($$observed({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": {$: "CurrentTrack"}}, "feedback": _f_0, "work": _w_0}, _value_0));
+  if (_t_4.$ === "Provisional") {
+    const _t_5 = _t_4["observation"];
+    if (_t_5.$ === "Some") {
+      const _value_0 = _t_5["value"];
+      const _f_0 = _s_0["feedback"];
+      const _w_0 = _s_0["work"];
+      return $idle($$observed({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": {$: "CurrentTrack"}}, "feedback": _f_0, "work": _w_0}, _value_0));
+    } else {
+      const _f_1 = _s_0["feedback"];
+      const _t_6 = _s_0["work"];
+      const _n_0 = _t_6["issued"];
+      const _entries_0 = _t_6["pending"];
+      const _due_0 = _t_6["repair"];
+      const _next_0 = {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": {$: "CurrentTrack"}}, "feedback": _f_1, "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": _due_0}};
+      return $Bool_pick($$empty(_entries_0), $$arrived($$Bool_and($$permission(_intent_0), _eligible_0), _next_0, _due_0), $$idle(_next_0));
+    }
   } else if (_t_4.$ === "Snapshot") {
-    const _f_1 = _s_0["feedback"];
-    const _t_5 = _s_0["work"];
-    const _n_0 = _t_5["issued"];
-    const _entries_0 = _t_5["pending"];
-    const _due_0 = _t_5["repair"];
-    return $arrived($$Bool_and($$permission(_intent_0), _eligible_0), {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": {$: "CurrentTrack"}}, "feedback": _f_1, "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": _due_0}}, _due_0);
-  } else {
     const _f_2 = _s_0["feedback"];
+    const _t_7 = _s_0["work"];
+    const _n_1 = _t_7["issued"];
+    const _entries_1 = _t_7["pending"];
+    const _due_1 = _t_7["repair"];
+    return $arrived($$Bool_and($$permission(_intent_0), _eligible_0), {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": {$: "CurrentTrack"}}, "feedback": _f_2, "work": {$: "Work", "issued": _n_1, "pending": _entries_1, "repair": _due_1}}, _due_1);
+  } else {
+    const _f_3 = _s_0["feedback"];
     const _w_1 = _s_0["work"];
-    return $idle({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": _t_4}, "feedback": _f_2, "work": _w_1});
+    return $idle({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": _rev_0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0}, "binding": {$: "Binding", "handler": _h_0, "track": _t_3, "incarnation": _inc_0, "track_state": _t_4}, "feedback": _f_3, "work": _w_1});
   }
 }
 
@@ -811,7 +866,73 @@ function $agrees(_outcome_0, _target_0) {
   }
 }
 
+function $protectable_return(_target_0, _b_0, _entry_0, _outcome_0) {
+  if (!_target_0) {
+    const _t_0 = _b_0["handler"];
+    if (_t_0 == 0) {
+      return 0;
+    } else {
+      const _handler_0 = (_t_0 - 1);
+      const _t_1 = _b_0["track"];
+      if (_t_1 == 0) {
+        const _incarnation_1 = _b_0["incarnation"];
+        const _t_2 = _entry_0["handler"];
+        if (_t_2 == 0) {
+          return 0;
+        } else {
+          const _author_0 = (_t_2 - 1);
+          const _t_3 = _entry_0["track"];
+          if (_t_3 == 0) {
+            const _start_1 = _entry_0["incarnation"];
+            const _t_4 = _entry_0["enabled"];
+            if (_t_4) {
+              if (_outcome_0.$ === "Published") {
+                const _track_0 = _outcome_0["track"];
+                return $Bool_pick($$Bool_and($$Nat_is_eq(_handler_0, _author_0), $$Nat_is_eq(_incarnation_1, _start_1)), _track_0, 0);
+              } else {
+                return 0;
+              }
+            } else {
+              return 0;
+            }
+          } else {
+            return 0;
+          }
+        }
+      } else {
+        return 0;
+      }
+    }
+  } else {
+    return 0;
+  }
+}
+
+function $stale_return(_track_0, _s_0, _due_0) {
+  if (_track_0 == 0) {
+    return $schedule(_s_0, _due_0);
+  } else {
+    const _d_0 = _s_0["decision"];
+    const _a_0 = _s_0["access"];
+    const _t_0 = _s_0["binding"];
+    const _h_0 = _t_0["handler"];
+    const _inc_0 = _t_0["incarnation"];
+    const _f_0 = _s_0["feedback"];
+    const _t_1 = _s_0["work"];
+    const _n_0 = _t_1["issued"];
+    const _entries_0 = _t_1["pending"];
+    const _owed_0 = _t_1["repair"];
+    return $issue({$: "Active", "decision": _d_0, "access": _a_0, "binding": {$: "Binding", "handler": _h_0, "track": _track_0, "incarnation": nat_chk(_inc_0 + 1), "track_state": {$: "Provisional", "observation": {$: "None"}}}, "feedback": _f_0, "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": _owed_0}}, false, $$Bool_not($$empty(_entries_0)));
+  }
+}
+
 function $obsolete(_entry_0, _outcome_0, _s_0) {
+  const __0 = _entry_0["ticket"];
+  const __1 = _entry_0["revision"];
+  const __2 = _entry_0["epoch"];
+  const __3 = _entry_0["handler"];
+  const __4 = _entry_0["track"];
+  const __5 = _entry_0["incarnation"];
   const _enabled_0 = _entry_0["enabled"];
   const _t_0 = _s_0["decision"];
   const _intent_0 = _t_0["intent"];
@@ -831,7 +952,27 @@ function $obsolete(_entry_0, _outcome_0, _s_0) {
   const _x_1 = (_owed_0 || _x_0);
   const _x_2 = $$Bool_not($$agrees(_outcome_0, _target_0));
   const _x_3 = (_x_1 || _x_2);
-  return $schedule({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __6}, "access": {$: "Access", "eligible": _eligible_0, "epoch": __7}, "binding": _b_0, "feedback": _f_0, "work": {$: "Work", "issued": __8, "pending": _pending_0, "repair": _owed_0}}, (_x_3 || _unconfirmed_0));
+  const _due_0 = (_x_3 || _unconfirmed_0);
+  return $stale_return($$protectable_return(_target_0, _b_0, {$: "Write", "ticket": __0, "revision": __1, "epoch": __2, "handler": __3, "track": __4, "incarnation": __5, "enabled": _enabled_0}, _outcome_0), {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __6}, "access": {$: "Access", "eligible": _eligible_0, "epoch": __7}, "binding": _b_0, "feedback": _f_0, "work": {$: "Work", "issued": __8, "pending": _pending_0, "repair": _owed_0}}, _due_0);
+}
+
+function $record_observation(_s_0, _value_0) {
+  const _d_0 = _s_0["decision"];
+  const _a_0 = _s_0["access"];
+  const _t_0 = _s_0["binding"];
+  const _h_0 = _t_0["handler"];
+  const _t_1 = _t_0["track"];
+  const _inc_0 = _t_0["incarnation"];
+  const _t_2 = _t_0["track_state"];
+  if (_t_2.$ === "Provisional") {
+    const _f_0 = _s_0["feedback"];
+    const _w_0 = _s_0["work"];
+    return {$: "Active", "decision": _d_0, "access": _a_0, "binding": {$: "Binding", "handler": _h_0, "track": _t_1, "incarnation": _inc_0, "track_state": {$: "Provisional", "observation": {$: "Some", "value": _value_0}}}, "feedback": _f_0, "work": _w_0};
+  } else {
+    const _f_1 = _s_0["feedback"];
+    const _w_1 = _s_0["work"];
+    return $observed({$: "Active", "decision": _d_0, "access": _a_0, "binding": {$: "Binding", "handler": _h_0, "track": _t_1, "incarnation": _inc_0, "track_state": _t_2}, "feedback": _f_1, "work": _w_1}, _value_0);
+  }
 }
 
 function $complete(_s_0, _expected_0, _value_0) {
@@ -843,7 +984,7 @@ function $complete(_s_0, _expected_0, _value_0) {
   const __4 = _t_0["issued"];
   const __5 = _t_0["pending"];
   const _owed_0 = _t_0["repair"];
-  return $schedule($$observed({$: "Active", "decision": __0, "access": __1, "binding": __2, "feedback": __3, "work": {$: "Work", "issued": __4, "pending": __5, "repair": _owed_0}}, _value_0), $$Bool_and(_owed_0, $$Bool_not((_expected_0 !== _value_0))));
+  return $schedule($$record_observation({$: "Active", "decision": __0, "access": __1, "binding": __2, "feedback": __3, "work": {$: "Work", "issued": __4, "pending": __5, "repair": _owed_0}}, _value_0), $$Bool_and(_owed_0, $$Bool_not((_expected_0 !== _value_0))));
 }
 
 function $buffer(_s_0, _track_0, _enabled_0) {
@@ -854,7 +995,7 @@ function $buffer(_s_0, _track_0, _enabled_0) {
   const _inc_0 = _t_0["incarnation"];
   const _f_0 = _s_0["feedback"];
   const _w_0 = _s_0["work"];
-  return $idle({$: "Active", "decision": _d_0, "access": _a_0, "binding": {$: "Binding", "handler": _h_0, "track": _track_0, "incarnation": nat_chk(_inc_0 + 1), "track_state": {$: "AwaitingMatch", "enabled": _enabled_0}}, "feedback": _f_0, "work": _w_0});
+  return $idle({$: "Active", "decision": _d_0, "access": _a_0, "binding": {$: "Binding", "handler": _h_0, "track": _track_0, "incarnation": nat_chk(_inc_0 + 1), "track_state": {$: "Provisional", "observation": {$: "Some", "value": _enabled_0}}}, "feedback": _f_0, "work": _w_0});
 }
 
 function $write_value(_entry_0) {
@@ -1049,27 +1190,32 @@ const $$empty = $empty;
 const $$Bool_not = $Bool_not;
 const $$awaiting = $awaiting;
 const $$Bool_pick = $Bool_pick;
+const $$retire_receipt = $retire_receipt;
+const $$writing_track = $writing_track;
 const $$command = $command;
 const $$matches = $matches;
 const $$wants_on = $wants_on;
+const $$snapshot = $snapshot;
 const $$needs_write = $needs_write;
+const $$choice_feedback = $choice_feedback;
 const $$protect = $protect;
 const $$drain = $drain;
 const $$replace_choice = $replace_choice;
-const $$retire_receipt = $retire_receipt;
-const $$snapshot = $snapshot;
 const $$needs_restored_mute = $needs_restored_mute;
 const $$idle = $idle;
 const $$present = $present;
 const $$Nat_is_eq = $Nat_is_eq;
 const $$attach_due = $attach_due;
 const $$observed = $observed;
+const $$arrived = $arrived;
 const $$same_track = $same_track;
 const $$different_track = $different_track;
 const $$remove_entry = $remove_entry;
 const $$prepend = $prepend;
 const $$destination = $destination;
 const $$agrees = $agrees;
+const $$protectable_return = $protectable_return;
+const $$record_observation = $record_observation;
 const $$write_value = $write_value;
 const $$complete = $complete;
 const $$schedule = $schedule;
@@ -1082,10 +1228,14 @@ const $$authority = $authority;export default {
   "lobby": run_lib(() => run_loop($lobby()), 0),
   "initial": run_lib((a0) => run_loop($initial(a0)), 1),
   "awaiting": run_lib((a0) => run_loop($awaiting(a0)), 1),
+  "actuator": run_lib((a0) => run_loop($actuator(a0)), 1),
   "view": run_lib((a0) => run_loop($view(a0)), 1),
   "idle": run_lib((a0) => run_loop($idle(a0)), 1),
   "accept": run_lib((a0,a1) => run_loop($accept(a0,a1)), 2),
   "command": run_lib((a0,a1,a2,a3) => run_loop($command(nat_in(a0),nat_in(a1),nat_in(a2),a3)), 4),
+  "retire_receipt": run_lib((a0) => run_loop($retire_receipt(a0)), 1),
+  "snapshot": run_lib((a0) => run_loop($snapshot(a0)), 1),
+  "writing_track": run_lib((a0) => run_loop($writing_track(a0)), 1),
   "issue": run_lib((a0,a1,a2) => run_loop($issue(a0,a1,a2)), 3),
   "apply": run_lib((a0,a1,a2) => run_loop($apply(a0,a1,a2)), 3),
   "drain": run_lib((a0) => run_loop($drain(a0)), 1),
@@ -1093,11 +1243,10 @@ const $$authority = $authority;export default {
   "protect": run_lib((a0,a1) => run_loop($protect(a0,a1)), 2),
   "matches": run_lib((a0,a1) => run_loop($matches(a0,a1)), 2),
   "needs_write": run_lib((a0,a1,a2) => run_loop($needs_write(a0,a1,a2)), 3),
+  "choice_feedback": run_lib((a0,a1,a2) => run_loop($choice_feedback(a0,a1,a2)), 3),
   "replace_choice": run_lib((a0,a1,a2) => run_loop($replace_choice(a0,a1,a2)), 3),
   "choose": run_lib((a0,a1) => run_loop($choose(a0,a1)), 2),
   "request": run_lib((a0,a1,a2) => run_loop($request(a0,a1,a2)), 3),
-  "retire_receipt": run_lib((a0) => run_loop($retire_receipt(a0)), 1),
-  "snapshot": run_lib((a0) => run_loop($snapshot(a0)), 1),
   "lose": run_lib((a0) => run_loop($lose(a0)), 1),
   "needs_restored_mute": run_lib((a0,a1) => run_loop($needs_restored_mute(a0,a1)), 2),
   "restore": run_lib((a0) => run_loop($restore(a0)), 1),
@@ -1116,7 +1265,10 @@ const $$authority = $authority;export default {
   "destination": run_lib((a0,a1,a2,a3,a4) => run_loop($destination(nat_in(a0),nat_in(a1),nat_in(a2),nat_in(a3),nat_in(a4))), 5),
   "authority": run_lib((a0,a1) => run_loop($authority(a0,a1)), 2),
   "agrees": run_lib((a0,a1) => run_loop($agrees(a0,a1)), 2),
+  "protectable_return": run_lib((a0,a1,a2,a3) => run_loop($protectable_return(a0,a1,a2,a3)), 4),
+  "stale_return": run_lib((a0,a1,a2) => run_loop($stale_return(nat_in(a0),a1,a2)), 3),
   "obsolete": run_lib((a0,a1,a2) => run_loop($obsolete(a0,a1,a2)), 3),
+  "record_observation": run_lib((a0,a1) => run_loop($record_observation(a0,a1)), 2),
   "complete": run_lib((a0,a1,a2) => run_loop($complete(a0,a1,a2)), 3),
   "buffer": run_lib((a0,a1,a2) => run_loop($buffer(a0,nat_in(a1),a2)), 3),
   "write_value": run_lib((a0) => run_loop($write_value(a0)), 1),
