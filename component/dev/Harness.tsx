@@ -151,6 +151,16 @@ const Pane: FC<{
           Mute
         </button>
         <button
+          onClick={(): void =>
+            ask(
+              "setDeviceMute(video: false)",
+              async (h) => await h.setDeviceMute({ video_enabled: false }),
+            )
+          }
+        >
+          Stop camera
+        </button>
+        <button
           onClick={(): void => ask("hangUp", async (h) => await h.hangUp())}
         >
           Hang up
