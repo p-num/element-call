@@ -71,6 +71,7 @@ test("releasing push to talk silences a late microphone at the receiving peer", 
       await sender.getByTestId("incall_leave").click();
       await expect(remote).toHaveCount(0, { timeout: 20_000 });
       await sender.goto(invite);
+      await sender.reload();
       const join = sender.getByTestId("lobby_joinCall");
       await expect(join).toBeVisible();
       const mic = sender.getByTestId("incall_mute");
