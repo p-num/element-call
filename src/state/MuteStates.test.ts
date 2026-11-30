@@ -461,6 +461,68 @@ describe("MuteState", () => {
 });
 
 describe("MuteStates", () => {
+  test.each(["footer", "eligibility"] as const)(
+    "accepts a queued host choice before later %s input",
+    async (laterInput) => {
+      const deviceMute$ = new Subject<
+        HostRequest<DeviceMuteRequest, DeviceMuteState>
+      >();
+      const available = new Map<string, DeviceLabel>([
+        ["input", { type: "name", name: "Input" }],
+      ]);
+      const audioAvailable$ = new BehaviorSubject(available);
+      const videoAvailable$ = new BehaviorSubject(available);
+      const notifyDeviceMute = vi.fn(async (_state: DeviceMuteState) =>
+        Promise.resolve(),
+      );
+      const mute = new MuteStates(
+        testScope,
+        mockMediaDevices({
+          audioInput: { ...aAudioInput(), available$: audioAvailable$ },
+          videoInput: { ...aVideoInput(), available$: videoAvailable$ },
+        }),
+        { audioEnabled: true, videoEnabled: false },
+        { ...nullHostBridge, deviceMute$, notifyDeviceMute },
+      );
+      const camera = { enabled: false };
+      bindHandler(mute.video, async (enabled) => {
+        camera.enabled = enabled;
+        return Promise.resolve(enabled);
+      });
+      await flushPromises();
+      const reply = vi.fn();
+      let reenter = true;
+      notifyDeviceMute.mockImplementation(async (state) => {
+        if (state.audio_enabled || !reenter) return Promise.resolve();
+        reenter = false;
+        deviceMute$.next({ data: { video_enabled: true }, reply });
+        if (laterInput === "footer") mute.video.setEnabled$.value?.(false);
+        else videoAvailable$.next(new Map());
+        return Promise.resolve();
+      });
+
+      audioAvailable$.next(new Map());
+      await flushPromises();
+      if (laterInput === "eligibility") {
+        videoAvailable$.next(available);
+        await flushPromises();
+      }
+
+      expect
+        .soft(reply)
+        .toHaveBeenCalledExactlyOnceWith({
+          audio_enabled: false,
+          video_enabled: true,
+        });
+      expect.soft(camera.enabled).toBe(laterInput === "eligibility");
+      expect.soft(mute.video.enabled$.value).toBe(laterInput === "eligibility");
+      expect(notifyDeviceMute).toHaveBeenLastCalledWith({
+        audio_enabled: false,
+        video_enabled: laterInput === "eligibility",
+      });
+    },
+  );
+
   test("delivers a request queued by a throwing host reply", async () => {
     const deviceMute$ = new Subject<
       HostRequest<DeviceMuteRequest, DeviceMuteState>
