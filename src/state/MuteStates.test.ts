@@ -508,12 +508,10 @@ describe("MuteStates", () => {
         await flushPromises();
       }
 
-      expect
-        .soft(reply)
-        .toHaveBeenCalledExactlyOnceWith({
-          audio_enabled: false,
-          video_enabled: true,
-        });
+      expect.soft(reply).toHaveBeenCalledExactlyOnceWith({
+        audio_enabled: false,
+        video_enabled: true,
+      });
       expect.soft(camera.enabled).toBe(laterInput === "eligibility");
       expect.soft(mute.video.enabled$.value).toBe(laterInput === "eligibility");
       expect(notifyDeviceMute).toHaveBeenLastCalledWith({
