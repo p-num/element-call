@@ -38,8 +38,9 @@ export async function observeCall(
     async function observe(
       phase: string,
       ms: number,
+      afterFirstPoll?: () => Promise<void>,
     ): Promise<PeerMediaWindow> {
-      const value = await sample(ms);
+      const value = await sample(ms, afterFirstPoll);
       record(phase, value);
       // A suspended audio clock or a starved poller cannot establish silence.
       expect(value.audioSeconds).toBeGreaterThan((ms / 1000) * 0.75);
@@ -70,10 +71,11 @@ export async function observeCall(
     await run({
       waitForSignal,
       async checkLatePublication(sender) {
-        record("performance clock origins", {
+        const origins = {
           receiver: await receiver.evaluate(() => performance.timeOrigin),
           sender: await sender.realm.evaluate(() => performance.timeOrigin),
-        });
+        };
+        record("performance clock origins", origins);
         await withCaptureGate(sender.realm, source, async (gate) => {
           try {
             await sender.startPublication();
@@ -99,10 +101,32 @@ export async function observeCall(
               record("before receipt release", beforeRelease);
               if (sender.publication === "renderer request")
                 await expect(sender.switch).toBeDisabled();
-              const [settled] = await Promise.all([
-                observe("Off across receipt release", 1000),
-                gate.releasePublication(),
-              ]);
+              const tailMs = 1000;
+              const settled = await observe(
+                "Off across receipt release",
+                tailMs,
+                gate.releasePublication,
+              );
+              const { receiptReleasedAt } = await gate.read();
+              if (
+                receiptReleasedAt === undefined ||
+                !Number.isFinite(receiptReleasedAt)
+              )
+                throw new Error("Missing sender receipt release timestamp");
+              const receiverRelease =
+                origins.sender - origins.receiver + receiptReleasedAt;
+              const { firstPollEnd, lastPollStart } = settled;
+              const postReleaseMs = lastPollStart - receiverRelease;
+              record("receiver polls across receipt release", {
+                firstPollEnd,
+                receiptReleasedAt,
+                receiverRelease,
+                lastPollStart,
+                postReleaseMs,
+              });
+              expect(firstPollEnd).toBeLessThan(receiverRelease);
+              expect(receiverRelease).toBeLessThan(lastPollStart);
+              expect(postReleaseMs).toBeGreaterThanOrEqual(tailMs);
               await expect(sender.switch).toBeEnabled();
               const ui = await journal.evaluate((j) => j.read());
               record("settled switch", ui);

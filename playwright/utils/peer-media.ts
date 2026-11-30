@@ -7,23 +7,62 @@ Please see LICENSE in the repository root for full details.
 
 import { type Frame } from "@playwright/test";
 
-export type PeerMediaWindow = Awaited<
-  ReturnType<ReturnType<typeof observeInboundTracks>["sample"]>
+type SampleOperation = Awaited<
+  ReturnType<ReturnType<typeof observeInboundTracks>["startSample"]>
 >;
+export type PeerMediaWindow = Awaited<SampleOperation["result"]>;
 
 /** Samples decoded inbound tracks in a realm with one transmitting peer. Install before joining. */
 export async function withPeerMedia(
   receiver: Frame,
   run: (
-    sample: (milliseconds: number) => Promise<PeerMediaWindow>,
+    sample: (
+      milliseconds: number,
+      afterFirstPoll?: () => Promise<void>,
+    ) => Promise<PeerMediaWindow>,
   ) => Promise<void>,
 ): Promise<void> {
   const probe = await receiver.evaluateHandle(observeInboundTracks);
   try {
-    await run(async (milliseconds) =>
-      probe.evaluate(async (p, duration) => p.sample(duration), milliseconds),
-    );
-  } finally {
+    await run(async (milliseconds, afterFirstPoll) => {
+      if (!afterFirstPoll) {
+        return probe.evaluate(
+          async (p, duration) => (await p.startSample(duration)).result,
+          milliseconds,
+        );
+      }
+
+      const sample = await probe.evaluateHandle(
+        async (p, duration) => p.startSample(duration, true),
+        milliseconds,
+      );
+      let window: PeerMediaWindow;
+      try {
+        await afterFirstPoll();
+        window = await sample.evaluate(async (s) => {
+          s.actionFinished();
+          return s.result;
+        });
+      } catch (error) {
+        await sample
+          .evaluate(async (s) => {
+            s.cancel();
+            await s.result;
+          })
+          .catch(() => {});
+        await sample.dispose().catch(() => {});
+        throw error;
+      }
+      await sample.dispose();
+      return window;
+    });
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+  await close();
+
+  async function close(): Promise<void> {
     try {
       if (!receiver.isDetached()) await probe.evaluate(async (p) => p.close());
     } finally {
@@ -61,15 +100,62 @@ function observeInboundTracks() {
   });
   prototype.setRemoteDescription = intercept;
   return {
-    async sample(milliseconds: number) {
+    async startSample(milliseconds: number, waitForAction = false) {
       await audio.resume();
+      if (waitForAction && taps.size === 0)
+        throw new Error(
+          "Receiver has no decoded track taps before sender action",
+        );
       const startedAt = performance.now();
       const audioStart = audio.currentTime;
       let polls = 0;
       let audible = 0;
       let moving = 0;
       let peakRms = 0;
-      do {
+      let deadline = waitForAction ? Infinity : startedAt + milliseconds;
+      let cancelled = false;
+      let lastPollStart = poll();
+      const firstPollEnd = performance.now();
+      const result = finishSampling();
+      // A tap can fail before Playwright awaits the result from the handle.
+      void result.catch(() => {});
+      return {
+        result,
+        actionFinished() {
+          deadline = performance.now() + milliseconds;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      };
+
+      async function finishSampling() {
+        do {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+          if (cancelled) throw new Error("Peer sampling cancelled");
+          if (!waitForAction && performance.now() >= deadline) break;
+          lastPollStart = poll();
+        } while (lastPollStart < deadline);
+        return {
+          startedAt,
+          firstPollEnd,
+          lastPollStart,
+          endedAt: performance.now(),
+          audioSeconds: audio.currentTime - audioStart,
+          polls,
+          audible,
+          moving,
+          peakRms,
+          tracks: [...taps.keys()].map(({ kind, id, readyState }) => ({
+            kind,
+            id,
+            readyState,
+          })),
+        };
+      }
+
+      function poll(): number {
+        const start = performance.now();
         let rms = 0;
         let changed = 0;
         for (const [track, tap] of taps) {
@@ -80,22 +166,8 @@ function observeInboundTracks() {
         if (rms > 0.01) audible++;
         moving += changed;
         polls++;
-        await new Promise<void>((resolve) => setTimeout(resolve, 25));
-      } while (performance.now() - startedAt < milliseconds);
-      return {
-        startedAt,
-        endedAt: performance.now(),
-        audioSeconds: audio.currentTime - audioStart,
-        polls,
-        audible,
-        moving,
-        peakRms,
-        tracks: [...taps.keys()].map(({ kind, id, readyState }) => ({
-          kind,
-          id,
-          readyState,
-        })),
-      };
+        return start;
+      }
     },
     async close(): Promise<void> {
       listeners.abort();
