@@ -40,11 +40,6 @@ for (const source of ["microphone", "camera"] as const) {
     const control = mediaSwitch(sender, source);
 
     await page.setViewportSize({ width: 1920, height: 900 });
-    for (const pane of [sender, receiver])
-      await resizeContainer(pane.getByTestId("call-container"), {
-        width: 800,
-        height: 600,
-      });
     await expect(receiver.getByTestId("lobby_joinCall")).toBeVisible({
       timeout: 60_000,
     });
@@ -54,10 +49,17 @@ for (const source of ["microphone", "camera"] as const) {
     await observeCall(page.mainFrame(), source, recordPhase, async (peer) => {
       await receiver.getByTestId("lobby_joinCall").click();
       await sender.getByTestId("lobby_joinCall").click();
+      for (const pane of [sender, receiver])
+        await resizeContainer(pane.getByTestId("call-container"), {
+          width: 800,
+          height: 700,
+        });
       const joined = entries.filter({ hasText: "→ notifyJoined" });
       await expect(joined.first()).toBeVisible();
       await peer.waitForSignal("sender transmits tone and moving video", true);
-      await sender.getByTestId("incall_leave").click();
+      const layout = sender.locator("[data-layout]");
+      await expect(layout).toHaveAttribute("data-layout", "one-on-one-desktop");
+      await sender.getByTestId("incall_leave").click({ timeout: 5_000 });
       await expect(
         entries.filter({ hasText: "→ notifyHungUp" }).first(),
       ).toBeVisible();
@@ -73,6 +75,7 @@ for (const source of ["microphone", "camera"] as const) {
       );
       for (const kind of ["microphone", "camera"] as const)
         await expect(mediaSwitch(receiver, kind)).not.toBeChecked();
+      await expect(layout).toHaveAttribute("data-layout", "one-on-one-desktop");
       recordPhase(
         "publication path",
         `renderer ${source} request in ${senderLabel}`,
