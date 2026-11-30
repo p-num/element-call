@@ -34,20 +34,32 @@ stores attachment bodies as base64.
 For each source, confirm these observations in the attachment.
 
 1. The sender initially delivers audible synthetic audio and moving video.
-2. The sender rejoins with the tested source Off and the other source active.
+2. For a renderer-issued request, the sender rejoins with the tested source Off
+   and the other source active. The standalone camera case instead starts an
+   SDK-owned camera-only join, as described in the entry-point table below.
 3. One real capture waits before reaching LiveKit. The sender accepts Off.
 4. The late track reaches LiveKit, but its earlier enable receipt remains held.
 5. After the recorded negotiation interval, the two-second Off window has zero
    audible polls for microphone or zero moving frames for camera. The other
    source remains active, and the receiving audio clock advances.
-6. The same result holds across release of the stale enable receipt. The sender
-   switch stays Off. Widget and component acknowledgements and notifications
-   retain the accepted Off.
+6. The test awaits a completed receiver decoded-track poll before releasing the
+   sender's stale enable receipt. The receiver keeps polling for at least one
+   second after release acknowledgement.
+   The normalized sender timestamp lies strictly between the first poll's end
+   and the last poll's start. Every sampled poll retains the same quiet result.
+   The sender switch stays Off. Widget and component acknowledgements and
+   notifications retain the accepted Off.
 7. A fresh On restores audible audio and moving video through the same peer.
 
 The test also requires the actual publication to be muted and its captured native
 track to be disabled before releasing the old receipt. Renderer-issued requests
 keep the switch busy until their outstanding writes drain.
+
+The footer stories show each Off control while it is busy.
+
+![Microphone Off while an earlier request drains](images/capture-mute/audio-off-while-busy.png)
+
+![Camera Off while an earlier request drains](images/capture-mute/video-off-while-busy.png)
 
 ## Interpret each entry point
 

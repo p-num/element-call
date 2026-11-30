@@ -221,6 +221,47 @@ export const VideoBusy: Story = {
     videoBusy: true,
   },
 };
+
+export const AudioOffWhileBusy: Story = {
+  ...Default,
+  args: {
+    ...Default.args,
+    audioEnabled: false,
+    audioBusy: true,
+    toggleAudio: fn(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const control = within(canvasElement).getByRole("switch", {
+      name: "Unmute microphone",
+    });
+    await expect(control).not.toBeChecked();
+    await expect(control).toHaveAttribute("aria-disabled", "true");
+    await expect(control).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(control);
+    await expect(args.toggleAudio).not.toHaveBeenCalled();
+  },
+};
+
+export const VideoOffWhileBusy: Story = {
+  ...Default,
+  args: {
+    ...Default.args,
+    videoEnabled: false,
+    videoBusy: true,
+    toggleVideo: fn(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const control = within(canvasElement).getByRole("switch", {
+      name: "Start video",
+    });
+    await expect(control).not.toBeChecked();
+    await expect(control).toHaveAttribute("aria-disabled", "true");
+    await expect(control).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(control);
+    await expect(args.toggleVideo).not.toHaveBeenCalled();
+  },
+};
+
 export const WithLogo: Story = {
   ...Default,
   args: {

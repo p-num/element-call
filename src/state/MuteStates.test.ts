@@ -610,17 +610,20 @@ describe("MuteStates", () => {
       );
     }
     const secondReply = vi.fn();
+    let repliesDuringFirstReply = 0;
     const firstReply = vi.fn(() => {
       second$.next({ data: { video_enabled: true }, reply: secondReply });
-      expect(secondReply).toHaveBeenCalledExactlyOnceWith({
-        audio_enabled: false,
-        video_enabled: true,
-      });
+      repliesDuringFirstReply = secondReply.mock.calls.length;
     });
 
     first$.next({ data: {}, reply: firstReply });
 
     expect(firstReply).toHaveBeenCalledOnce();
+    expect(repliesDuringFirstReply).toBe(1);
+    expect(secondReply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: true,
+    });
   });
 
   test.each([false, true])(
