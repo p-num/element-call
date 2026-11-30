@@ -42,6 +42,61 @@ mockConfig({});
 describe.each(["microphone", "camera"] as const)(
   "%s mute binding",
   (source) => {
+    it("mutes an obsolete publication return before its track notification", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      const states: boolean[] = [];
+      call.mute.enabled$.subscribe((enabled) => states.push(enabled));
+      call.mute.setEnabled$.value?.(true);
+      call.mute.setEnabled$.value?.(false);
+      call.notifyDeviceMute.mockClear();
+
+      publication.resolve(call.track);
+      await flushPromises();
+
+      expect.soft(call.track.setEnabled).toHaveBeenCalledWith(false);
+      expect.soft(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+      expect(states).not.toContain(true);
+      expect(call.notifyDeviceMute).not.toHaveBeenCalledWith(
+        source === "microphone"
+          ? { audio_enabled: true, video_enabled: false }
+          : { audio_enabled: false, video_enabled: true },
+      );
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      expect(call.muted$.value).toBe(true);
+    });
+
+    it("acknowledges seeded no-track Off and lets the next toggle restore On", async () => {
+      const call = captureCall(source, {
+        initiallyEnabled: true,
+        prepare: (fixture) => {
+          vi.mocked(fixture.participation.publish).mockResolvedValue(
+            fixture.track,
+          );
+          return captureJoinPlan(fixture.muteStates, fixture.mediaDevices, {});
+        },
+      });
+      expect(call.mute.enabled$.value).toBe(true);
+
+      call.mute.toggle$.value?.();
+      await flushPromises();
+      expect.soft(call.mute.enabled$.value).toBe(false);
+      expect(call.mute.syncing$.value).toBe(false);
+
+      call.mute.toggle$.value?.();
+      await flushPromises();
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      expect.soft(call.mute.enabled$.value).toBe(true);
+      expect.soft(call.muted$.value).toBe(false);
+      expect(call.mute.syncing$.value).toBe(false);
+    });
+
     it.each([false, true])(
       "mutes a late track before obsolete publication settles (host request %s)",
       async (fromHost) => {

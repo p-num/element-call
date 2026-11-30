@@ -461,6 +461,61 @@ describe("MuteState", () => {
 });
 
 describe("MuteStates", () => {
+  test("preserves newer camera Off during a reentrant combined host request", async () => {
+    const deviceMute$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const available$ = new BehaviorSubject(
+      new Map<string, DeviceLabel>([
+        ["mic", { type: "name", name: "Microphone" }],
+      ]),
+    );
+    const notifyDeviceMute = vi.fn(async (_state: DeviceMuteState) => {});
+    const mute = new MuteStates(
+      testScope,
+      mockMediaDevices({
+        audioInput: { ...aAudioInput(), available$ },
+        videoInput: aVideoInput(),
+      }),
+      { audioEnabled: true, videoEnabled: false },
+      { ...nullHostBridge, deviceMute$, notifyDeviceMute },
+    );
+    const camera = { enabled: false };
+    bindHandler(mute.audio, async (enabled) => {
+      if (!enabled) available$.next(new Map());
+      return enabled;
+    });
+    bindHandler(mute.video, async (enabled) => {
+      camera.enabled = enabled;
+      return enabled;
+    });
+    await flushPromises();
+    const nestedReply = vi.fn();
+    let reenter = true;
+    notifyDeviceMute.mockImplementation(async (state) => {
+      if (state.audio_enabled || !reenter) return;
+      reenter = false;
+      deviceMute$.next({ data: { video_enabled: false }, reply: nestedReply });
+    });
+
+    deviceMute$.next({
+      data: { audio_enabled: false, video_enabled: true },
+      reply: vi.fn(),
+    });
+    await flushPromises();
+
+    expect.soft(nestedReply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: false,
+    });
+    expect.soft(camera.enabled).toBe(false);
+    expect.soft(mute.video.enabled$.value).toBe(false);
+    expect(notifyDeviceMute).toHaveBeenLastCalledWith({
+      audio_enabled: false,
+      video_enabled: false,
+    });
+  });
+
   function aAudioOutputDevices(): MediaDevice<
     AudioOutputDeviceLabel,
     SelectedAudioOutputDevice
