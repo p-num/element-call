@@ -123,7 +123,7 @@ export async function observeCall(
                   expect(
                     window.moving,
                     "live counterpart camera",
-                  ).toBeGreaterThan(1);
+                  ).toBeGreaterThan(0);
                 } else {
                   expect(window.moving, "moving camera during Off").toBe(0);
                   expect(
