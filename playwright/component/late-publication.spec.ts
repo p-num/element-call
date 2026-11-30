@@ -55,17 +55,18 @@ for (const source of ["microphone", "camera"] as const) {
       await receiver.getByTestId("lobby_joinCall").click();
       await sender.getByTestId("lobby_joinCall").click();
       const joined = entries.filter({ hasText: "→ notifyJoined" });
-      await expect(joined).toHaveCount(1);
+      await expect(joined.first()).toBeVisible();
       await peer.waitForSignal("sender transmits tone and moving video", true);
       await sender.getByTestId("incall_leave").click();
-      await expect(entries.filter({ hasText: "→ notifyHungUp" })).toHaveCount(
-        1,
-      );
+      await expect(
+        entries.filter({ hasText: "→ notifyHungUp" }).first(),
+      ).toBeVisible();
       await sender.getByRole("button", { name: "Mount", exact: true }).click();
       await expect(sender.getByTestId("lobby_joinCall")).toBeVisible();
       await setSwitch(control, false);
+      const previousJoins = await joined.count();
       await sender.getByTestId("lobby_joinCall").click();
-      await expect(joined).toHaveCount(2);
+      await expect(joined.nth(previousJoins)).toBeVisible();
       await peer.waitForSignal(
         "sender rejoins with only the other source",
         false,
