@@ -14,9 +14,13 @@ An arriving track receives Off immediately whenever admission is closed. Fresh O
 
 ## Publication and join ordering
 
-`PublishOn` starts without a track. Its receipt can confirm only the first uninterrupted wrapper from that publication, using the actual handle returned by the SDK. If the receipt arrives first, Bend retains one provisional handle and observation in `AwaitingMatch`. The host waits for a matching notification. A different first notification requires a write on the announced target. An intervening Off can already address the returned wrapper. A stalled notification can leave the display waiting for confirmation.
+`PublishOn` starts without a track. Its receipt can confirm only the first uninterrupted wrapper from that publication, using the actual handle returned by the SDK. If the receipt arrives first, Bend retains the actuator in `Provisional`. Its optional observation carries a current receipt, separately from the ability to address that wrapper. The host waits for a matching notification before consuming the observation. A different notification requires control of the announced target. Advancing the decision revision or losing eligibility invalidates a saved observation.
+
+An obsolete publication can still supply a usable actuator while admission is closed, but only for the current handler with no intervening notification incarnation and no known track. Bend retains that actuator without accepting the old enabled observation and immediately issues a ticketed Off. Its current receipt waits for notification before reporting. The retained handle allows another explicit Off after failed protection and a fresh On after earlier writes drain. Retired handlers and intervening announcements cannot supply it. A stalled notification can leave the display waiting for confirmation.
 
 Both renderer join paths take one `captureJoinPlan` snapshot for microphone and camera. Its per-source `JoinDecision` carries the revision and the actual choice to include that source in the SDK's initial request. The same seed reaches `Attach`. A stable lobby On keeps the SDK's batched request. A pending lobby On transfers to the new handler once. An accepted Off excludes the source even while an earlier acknowledgment still displays On. A changed choice between selection and attachment is reconciled against the issued seed.
+
+Accepted Off during a seeded join with no actuator immediately clears the enabled display and leaves physical confidence unknown. The next idle toggle can request On. This display acknowledgment does not establish that SDK-owned acquisition has stopped. Renderer-issued writes remain in the ledger and retain the existing syncing guard.
 
 ## Local verification
 
@@ -27,7 +31,7 @@ node scripts/bend-mute-policy.mjs --generate
 node scripts/bend-mute-policy.mjs --verify
 ```
 
-Verification regenerates the committed module in a temporary directory and compares every byte. It then runs `PROOF.bend --verdict` and checks two compiling mutations of the actual policy. Letting an outstanding write delay a denied arrival breaks `off_preempts_publish`. Ignoring track incarnation breaks `returned_to_same_wrapper_needs_new_incarnation`.
+Verification regenerates the committed module in a temporary directory and compares every byte. It then runs `PROOF.bend --verdict` and checks three compiling mutations of the actual policy. Letting an outstanding write delay a denied arrival breaks `off_preempts_publish`. Ignoring track incarnation breaks `returned_to_same_wrapper_needs_new_incarnation`. Discarding the usable stale publication return breaks `returned_track_gets_off_before_notification`.
 
 `LAWS.bend` checks the production `step` and `view` across these transitions.
 
@@ -50,6 +54,10 @@ The check uses the embedded Vite configuration in development mode. A verificati
 ## SDK boundary
 
 The adapter must deliver inputs in order, issue each command on the addressed resource, and return its actual observation or rejection once. It allocates fresh positive handler IDs and stable per-participation wrapper IDs. Zero represents absence. The `2^48 - 1` bound is a proof-to-runtime precondition for arithmetic and every handle supplied to Bend. The adapter does not impose a counter limit, and generated arithmetic checks do not validate every nested host field. The proof covers mathematical naturals and does not establish execution beyond that bound. The compiler, generated JavaScript, declaration, RxJS delivery, and SDK remain execution dependencies.
+
+One synchronous input queue per `MuteStates` instance serves both sources and complete host envelopes. Both requested fields enter the queue before their effects can reenter through a host or footer callback. Replies use Bend acknowledgments for supplied fields and current projections for omitted fields. A host reply exception is logged without abandoning later inputs. Cleanup is ordered after earlier queued events. Standalone `MuteState` instances get their own queue.
+
+A queued publication receipt retains its actual wrapper until the outcome is materialized. Bend's `actuator` projection then selects the one wrapper the adapter keeps strongly for future control. Older wrapper registry entries are weak; pending effects retain their own addressed wrapper. Changing or retiring the actuator releases that strong reference. These references adapt object lifetime without deciding media authority.
 
 A handler identifies one new RTC participation. Binding a successor retires its predecessor's ledger while preserving monotonic ticket allocation. The current production join paths create a new participation. Reusing an existing participation requires keeping its binding. In `LocalMedia.ts`, `setEnabled` captures a publisher before awaiting, and different track wrappers may address the same media source. Keeping pending writes across wrapper changes accounts for both behaviors.
 

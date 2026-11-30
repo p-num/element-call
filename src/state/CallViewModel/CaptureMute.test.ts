@@ -97,6 +97,85 @@ describe.each(["microphone", "camera"] as const)(
       expect(call.mute.syncing$.value).toBe(false);
     });
 
+    it("retries failed protection on the returned actuator before notification", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      vi.mocked(call.track.setEnabled).mockRejectedValueOnce(
+        new Error("Mute failed"),
+      );
+      call.mute.setEnabled$.value?.(true);
+      call.mute.setEnabled$.value?.(false);
+      publication.resolve(call.track);
+      await flushPromises();
+      expect(call.track.setEnabled).toHaveBeenCalledExactlyOnceWith(false);
+      expect(call.muted$.value).toBe(false);
+      expect(call.mute.syncing$.value).toBe(false);
+
+      call.mute.setEnabled$.value?.(false);
+      await flushPromises();
+
+      expect(call.track.setEnabled).toHaveBeenCalledTimes(2);
+      expect(call.track.setEnabled).toHaveBeenLastCalledWith(false);
+      expect(call.muted$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(false);
+    });
+
+    it("waits for returned-actuator protection before a fresh On", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      const protection = Promise.withResolvers<void>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      vi.mocked(call.track.setEnabled).mockImplementation(async (enabled) => {
+        if (!enabled) await protection.promise;
+        call.muted$.next(!enabled);
+        return enabled;
+      });
+      call.mute.setEnabled$.value?.(true);
+      call.mute.setEnabled$.value?.(false);
+      publication.resolve(call.track);
+      await flushPromises();
+      expect(call.track.setEnabled).toHaveBeenCalledExactlyOnceWith(false);
+
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      expect(call.track.setEnabled).not.toHaveBeenCalledWith(true);
+      expect(call.mute.enabled$.value).toBe(false);
+
+      protection.resolve();
+      await flushPromises();
+      expect(call.track.setEnabled).toHaveBeenLastCalledWith(true);
+      expect(call.participation.publish).toHaveBeenCalledOnce();
+      expect(call.muted$.value).toBe(false);
+      expect(call.mute.enabled$.value).toBe(false);
+      call.tracks$.next([call.track]);
+      await flushPromises();
+      expect(call.mute.enabled$.value).toBe(true);
+      expect(call.mute.syncing$.value).toBe(false);
+    });
+
+    it("does not adopt a returned actuator after an intervening announcement and disappearance", async () => {
+      const call = captureCall(source);
+      const publication = Promise.withResolvers<typeof call.track>();
+      vi.mocked(call.participation.publish).mockReturnValue(
+        publication.promise,
+      );
+      call.mute.setEnabled$.value?.(true);
+      call.tracks$.next([call.createTrack("intervening")]);
+      call.tracks$.next([]);
+      call.mute.setEnabled$.value?.(false);
+
+      publication.resolve(call.track);
+      await flushPromises();
+
+      expect(call.track.setEnabled).not.toHaveBeenCalled();
+      expect(call.mute.enabled$.value).toBe(false);
+    });
+
     it.each([false, true])(
       "mutes a late track before obsolete publication settles (host request %s)",
       async (fromHost) => {

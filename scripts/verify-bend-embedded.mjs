@@ -130,6 +130,8 @@ for (const source of ["microphone", "camera"]) {
       result: "fresh On confirmed after both older effects drained",
     });
   }
+  traces.push({ source, result: checkReturnedProtection(policy) });
+  traces.push({ source, result: checkSeededToggles(policy) });
 }
 const report = {
   package: "embedded",
@@ -149,3 +151,62 @@ await writeFile(
   JSON.stringify(report, null, 2) + "\n",
 );
 console.log(JSON.stringify(report, null, 2));
+
+function checkReturnedProtection(policy) {
+  const call = policyFixture(policy, false);
+  call.step({ $: "Attach", handler: 1, track: 0, seed: { $: "None" } });
+  const control = call.view().control;
+  const publish = call.step({ $: "Set", control, enabled: true });
+  assert.equal(publish.$, "PublishOn");
+  call.step({ $: "Set", control, enabled: false });
+  const protection = call.step({
+    $: "Settled",
+    ticket: publish.ticket,
+    outcome: { $: "Published", track: 2, enabled: true },
+  });
+  assert.equal(protection.$, "SetTrack");
+  assert.equal(protection.track, 2);
+  assert.equal(protection.enabled, false);
+  assert.equal(call.view().enabled, false);
+  return "returned actuator receives Off before its notification";
+}
+
+function checkSeededToggles(policy) {
+  const call = policyFixture(policy, true);
+  const seed = call.view().join;
+  assert.equal(seed.publish, true);
+  call.step({
+    $: "Attach",
+    handler: 1,
+    track: 0,
+    seed: { $: "Some", value: seed },
+  });
+  const control = call.view().control;
+  assert.equal(call.view().enabled, true);
+  assert.equal(call.step({ $: "Toggle", control }).$, "Idle");
+  assert.equal(call.view().enabled, false);
+  assert.equal(call.view().syncing, false);
+  const publish = call.step({ $: "Toggle", control });
+  assert.equal(publish.$, "PublishOn");
+  call.step({
+    $: "Settled",
+    ticket: publish.ticket,
+    outcome: { $: "Published", track: 2, enabled: true },
+  });
+  assert.equal(call.view().enabled, false);
+  call.step({ $: "TrackChanged", handler: 1, track: 2 });
+  assert.equal(call.view().enabled, true);
+  assert.equal(call.view().syncing, false);
+  return "seeded no-track Off is visible and the next toggle confirms On";
+}
+
+function policyFixture(policy, enabled) {
+  let state = policy.initial(enabled);
+  const step = (event) => {
+    const result = policy.step(state, event);
+    state = result.state;
+    return result.command;
+  };
+  step({ $: "Eligibility", available: true, forced: false });
+  return { step, view: () => policy.view(state) };
+}

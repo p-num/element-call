@@ -7,13 +7,7 @@ Please see LICENSE in the repository root for full details.
 */
 
 import { logger } from "matrix-js-sdk/lib/logger";
-import {
-  BehaviorSubject,
-  combineLatest,
-  map,
-  type Observable,
-  withLatestFrom,
-} from "rxjs";
+import { BehaviorSubject, combineLatest, map, type Observable } from "rxjs";
 
 import { type MediaDevices, type MediaDevice } from "../state/MediaDevices";
 import { type DeviceMuteState, type HostBridge } from "../HostBridge";
@@ -39,13 +33,10 @@ interface CaptureDriver {
   seed?: MuteJoinDecision;
 }
 
+type CaptureReceipt = () => MuteOutcome;
+
 export class MuteState<Label, Selected> {
   private state: MutePolicyState;
-  private readonly events: {
-    event: MuteEvent;
-    acknowledge?: (enabled: boolean) => void;
-  }[] = [];
-  private dispatching = false;
   private nextResource = 0;
   private readonly publishers = new Map<
     number,
@@ -56,6 +47,7 @@ export class MuteState<Label, Selected> {
     }
   >();
   private readonly tracks = new Map<number, WeakRef<CaptureTrack>>();
+  private actuator: { id: number; track: CaptureTrack } | undefined;
   private projectedControl = 0;
 
   private readonly enabled = new BehaviorSubject(false);
@@ -74,6 +66,7 @@ export class MuteState<Label, Selected> {
     device: MediaDevice<Label, Selected>,
     enabledByDefault: boolean,
     forceMute$: Observable<boolean>,
+    private readonly inputs = new MuteInputs(),
   ) {
     this.state = mutePolicy.initial(enabledByDefault);
     this.enabled$ = scope.behavior(this.enabled);
@@ -91,8 +84,10 @@ export class MuteState<Label, Selected> {
       });
     scope.onEnd(() => {
       this.dispatch({ $: "End" });
-      this.publishers.clear();
-      this.tracks.clear();
+      this.inputs.run(() => {
+        this.publishers.clear();
+        this.tracks.clear();
+      });
     });
   }
 
@@ -143,61 +138,62 @@ export class MuteState<Label, Selected> {
       },
       dispose: () => {
         this.dispatch({ $: "Detach", handler });
-        this.publishers.delete(handler);
-        for (const id of handles) this.tracks.delete(id);
+        this.inputs.run(() => {
+          this.publishers.delete(handler);
+          for (const id of handles) this.tracks.delete(id);
+        });
       },
     };
   }
 
   private dispatch(
-    event: MuteEvent,
+    event: MuteEvent | (() => MuteEvent),
     acknowledge?: (enabled: boolean) => void,
   ): void {
-    this.events.push({ event, acknowledge });
-    if (this.dispatching) return;
-    this.dispatching = true;
-    try {
-      for (let next = this.events.shift(); next; next = this.events.shift()) {
-        const result = mutePolicy.step(this.state, next.event);
-        this.state = result.state;
-        const effect = this.effect(result.command);
-        this.project();
-        if (result.command.$ !== "Idle" && effect) {
-          const command = result.command;
-          const { ticket } = command;
-          const source =
-            command.$ === "Lobby"
-              ? undefined
-              : this.publishers.get(command.handler)?.source;
-          const settled = (outcome: MuteOutcome): void => {
-            this.dispatch({ $: "Settled", ticket, outcome });
-          };
-          const failed = (error: unknown): void => {
-            logger.error(
-              "MuteState: capture effect failed",
-              { source, command },
-              error,
-            );
-            settled({ $: "Unknown" });
-          };
-          try {
-            void effect().then(settled, failed);
-          } catch (error) {
-            failed(error);
-          }
+    this.inputs.run(() => {
+      const result = mutePolicy.step(
+        this.state,
+        typeof event === "function" ? event() : event,
+      );
+      this.state = result.state;
+      const effect = this.effect(result.command);
+      this.project();
+      if (result.command.$ !== "Idle" && effect) {
+        const command = result.command;
+        const { ticket } = command;
+        const source =
+          command.$ === "Lobby"
+            ? undefined
+            : this.publishers.get(command.handler)?.source;
+        const settled = (observe: CaptureReceipt): void => {
+          this.dispatch(() => ({ $: "Settled", ticket, outcome: observe() }));
+        };
+        const failed = (error: unknown): void => {
+          logger.error(
+            "MuteState: capture effect failed",
+            { source, command },
+            error,
+          );
+          settled(() => ({ $: "Unknown" }));
+        };
+        try {
+          void effect().then(settled, failed);
+        } catch (error) {
+          failed(error);
         }
-        next.acknowledge?.(
-          result.accepted.$ === "Some"
-            ? result.accepted.value
-            : mutePolicy.view(result.state).enabled,
-        );
       }
-    } finally {
-      this.dispatching = false;
-    }
+      acknowledge?.(
+        result.accepted.$ === "Some"
+          ? result.accepted.value
+          : mutePolicy.view(result.state).enabled,
+      );
+    });
   }
 
   private project(): void {
+    const id = mutePolicy.actuator(this.state);
+    const track = this.tracks.get(id)?.deref();
+    this.actuator = track ? { id, track } : undefined;
     const { enabled, syncing, control } = mutePolicy.view(this.state);
     if (this.enabled.value !== enabled) this.enabled.next(enabled);
     if (this.syncing.value !== syncing) this.syncing.next(syncing);
@@ -222,33 +218,37 @@ export class MuteState<Label, Selected> {
 
   private effect(
     command: MuteCommand,
-  ): (() => Promise<MuteOutcome>) | undefined {
+  ): (() => Promise<CaptureReceipt>) | undefined {
     switch (command.$) {
       case "Idle":
         return undefined;
       case "Lobby":
         return async () =>
-          Promise.resolve({ $: "Observed", enabled: command.enabled });
+          Promise.resolve(() => ({ $: "Observed", enabled: command.enabled }));
       case "PublishOn": {
         const driver = this.publishers.get(command.handler);
         return async () => {
           if (!driver) throw new Error("Capture publisher is unavailable");
           const observation = await driver.publish();
-          return {
+          return () => ({
             $: "Published",
             track: driver.identify(observation.track),
             enabled: observation.enabled,
-          };
+          });
         };
       }
       case "SetTrack": {
-        const track = this.tracks.get(command.track)?.deref();
+        const track =
+          this.actuator?.id === command.track
+            ? this.actuator.track
+            : this.tracks.get(command.track)?.deref();
         return async () => {
           if (!track) throw new Error("Capture track is unavailable");
-          return {
+          const enabled = await track.setEnabled(command.enabled);
+          return () => ({
             $: "Observed",
-            enabled: await track.setEnabled(command.enabled),
-          };
+            enabled,
+          });
         };
       }
       default: {
@@ -260,6 +260,7 @@ export class MuteState<Label, Selected> {
 }
 
 export class MuteStates {
+  private readonly inputs = new MuteInputs();
   /**
    *  True if the selected audio output device is an earpiece.
    *  Used to force-disable video when on earpiece.
@@ -281,12 +282,14 @@ export class MuteStates {
     this.mediaDevices.audioInput,
     this.initialMuteState.audioEnabled,
     constant(false),
+    this.inputs,
   );
   public readonly video = new MuteState(
     this.scope,
     this.mediaDevices.videoInput,
     this.initialMuteState.videoEnabled,
     this.isEarpiece$,
+    this.inputs,
   );
 
   public constructor(
@@ -298,7 +301,6 @@ export class MuteStates {
     },
     hostBridge: HostBridge,
   ) {
-    // Keep the host informed of our mute state
     const muteState$ = combineLatest(
       [this.audio.enabled$, this.video.enabled$],
       (audio, video): DeviceMuteState => ({
@@ -312,11 +314,23 @@ export class MuteStates {
         .catch((e) => logger.warn("Could not send mute state to the host", e));
     });
 
-    hostBridge.deviceMute$
-      .pipe(withLatestFrom(muteState$), this.scope.bind())
-      .subscribe(([request, state]) => {
-        const newState = { ...state };
+    hostBridge.deviceMute$.pipe(this.scope.bind()).subscribe((request) => {
+      const { audio_enabled, video_enabled } = request.data;
+      this.inputs.run(() => {
+        const accepted: Partial<DeviceMuteState> = {};
         let pending = 1;
+        const reply = (): void => {
+          if (--pending !== 0) return;
+          try {
+            request.reply({
+              audio_enabled: this.audio.enabled$.value,
+              video_enabled: this.video.enabled$.value,
+              ...accepted,
+            });
+          } catch (error) {
+            logger.warn("Could not reply to host mute request", error);
+          }
+        };
         const apply = <Label, Selected>(
           mute: MuteState<Label, Selected>,
           property: keyof DeviceMuteState,
@@ -325,13 +339,32 @@ export class MuteStates {
           if (typeof enabled !== "boolean") return;
           pending++;
           mute.requestEnabled(enabled, (acknowledged) => {
-            newState[property] = acknowledged;
-            if (--pending === 0) request.reply(newState);
+            accepted[property] = acknowledged;
+            reply();
           });
         };
-        apply(this.audio, "audio_enabled", request.data.audio_enabled);
-        apply(this.video, "video_enabled", request.data.video_enabled);
-        if (--pending === 0) request.reply(newState);
+        apply(this.audio, "audio_enabled", audio_enabled);
+        apply(this.video, "video_enabled", video_enabled);
+        reply();
       });
+    });
+  }
+}
+
+class MuteInputs {
+  private readonly pending: (() => void)[] = [];
+  private running = false;
+
+  public run(input: () => void): void {
+    this.pending.push(input);
+    if (this.running) return;
+    this.running = true;
+    try {
+      for (let next = this.pending.shift(); next; next = this.pending.shift()) {
+        next();
+      }
+    } finally {
+      this.running = false;
+    }
   }
 }

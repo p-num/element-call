@@ -383,7 +383,6 @@ def agrees(outcome: Outcome, target: Bool) -> Bool:
     case _:
       False{}
 
-# The receipt can supply an actuator even after it loses authority to report.
 def protectable_return(target: Bool, b: Binding, entry: Write, outcome: Outcome) -> Nat:
   match target b entry outcome:
     case False{} Binding{1n+handler, 0n, incarnation, _} Write{_, _, _, 1n+author, 0n, start, True{}} Published{track, _}:

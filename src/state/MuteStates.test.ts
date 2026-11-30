@@ -461,6 +461,108 @@ describe("MuteState", () => {
 });
 
 describe("MuteStates", () => {
+  test("delivers a request queued by a throwing host reply", async () => {
+    const deviceMute$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const mute = new MuteStates(
+      testScope,
+      mockMediaDevices({ videoInput: aVideoInput() }),
+      { audioEnabled: false, videoEnabled: false },
+      { ...nullHostBridge, deviceMute$ },
+    );
+    const nestedReply = vi.fn();
+    const warn = vi.spyOn(logger, "warn");
+    const failure = new Error("Host reply failed");
+    const reply = vi.fn(() => {
+      deviceMute$.next({ data: { video_enabled: false }, reply: nestedReply });
+      throw failure;
+    });
+
+    deviceMute$.next({ data: { video_enabled: true }, reply });
+    await flushPromises();
+
+    expect(reply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: true,
+    });
+    expect(nestedReply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: false,
+    });
+    expect(warn).toHaveBeenCalledWith(
+      "Could not reply to host mute request",
+      failure,
+    );
+    warn.mockRestore();
+    expect(mute.video.enabled$.value).toBe(false);
+  });
+
+  test("retains a queued camera effect until its later disposal", async () => {
+    const deviceMute$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const mute = new MuteStates(
+      testScope,
+      mockMediaDevices({ videoInput: aVideoInput() }),
+      { audioEnabled: true, videoEnabled: false },
+      { ...nullHostBridge, deviceMute$ },
+    );
+    const videoTrack = {
+      setEnabled: vi.fn(async (enabled: boolean) => Promise.resolve(enabled)),
+    };
+    const video = mute.video.bindCapture({
+      initialTrack: videoTrack,
+      seed: mute.video.captureJoinDecision(),
+      publish: async () =>
+        Promise.resolve({ track: videoTrack, enabled: true }),
+    });
+    video.trackChanged(videoTrack);
+    bindHandler(mute.audio, async (enabled) => {
+      if (!enabled) video.dispose();
+      return Promise.resolve(enabled);
+    });
+    await flushPromises();
+    videoTrack.setEnabled.mockClear();
+
+    deviceMute$.next({
+      data: { audio_enabled: false, video_enabled: true },
+      reply: vi.fn(),
+    });
+    await flushPromises();
+
+    expect(videoTrack.setEnabled).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  test("keeps independent call instances responsive during a host reply", () => {
+    const first$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const second$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    for (const deviceMute$ of [first$, second$]) {
+      new MuteStates(
+        testScope,
+        mockMediaDevices({ videoInput: aVideoInput() }),
+        { audioEnabled: false, videoEnabled: false },
+        { ...nullHostBridge, deviceMute$ },
+      );
+    }
+    const secondReply = vi.fn();
+    const firstReply = vi.fn(() => {
+      second$.next({ data: { video_enabled: true }, reply: secondReply });
+      expect(secondReply).toHaveBeenCalledExactlyOnceWith({
+        audio_enabled: false,
+        video_enabled: true,
+      });
+    });
+
+    first$.next({ data: {}, reply: firstReply });
+
+    expect(firstReply).toHaveBeenCalledOnce();
+  });
+
   test.each([false, true])(
     "preserves newer camera Off during a reentrant combined request (host %s)",
     async (fromHost) => {
@@ -485,17 +587,17 @@ describe("MuteStates", () => {
       const camera = { enabled: false };
       bindHandler(mute.audio, async (enabled) => {
         if (!enabled) available$.next(new Map());
-        return enabled;
+        return Promise.resolve(enabled);
       });
       bindHandler(mute.video, async (enabled) => {
         camera.enabled = enabled;
-        return enabled;
+        return Promise.resolve(enabled);
       });
       await flushPromises();
       const nestedReply = vi.fn();
       let reenter = true;
       notifyDeviceMute.mockImplementation(async (state) => {
-        if (state.audio_enabled || !reenter) return;
+        if (state.audio_enabled || !reenter) return Promise.resolve();
         reenter = false;
         if (fromHost) {
           deviceMute$.next({
@@ -505,6 +607,7 @@ describe("MuteStates", () => {
         } else {
           mute.video.setEnabled$.value?.(false);
         }
+        return Promise.resolve();
       });
 
       deviceMute$.next({
