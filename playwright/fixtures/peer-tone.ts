@@ -10,7 +10,22 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const peerMediaTest = test.extend({
+export type RecordPhase = (phase: string, value: unknown) => void;
+
+export const peerMediaTest = test.extend<{ recordPhase: RecordPhase }>({
+  recordPhase: async ({ browser }, use, testInfo) => {
+    const phases: { phase: string; value: unknown }[] = [
+      { phase: "browser", value: browser.version() },
+    ];
+    try {
+      await use((phase, value) => phases.push({ phase, value }));
+    } finally {
+      await testInfo.attach("peer-media-windows", {
+        contentType: "application/json",
+        body: JSON.stringify(phases, null, 2),
+      });
+    }
+  },
   launchOptions: async ({ launchOptions }, use) => {
     const directory = await mkdtemp(join(tmpdir(), "element-call-tone-"));
     try {
