@@ -39,10 +39,12 @@ for (const source of ["microphone", "camera"] as const) {
     const request = `setDeviceMute(${sourceLabel}: false)`;
     const control = mediaSwitch(sender, source);
 
-    await resizeContainer(sender.getByTestId("call-container"), {
-      width: 900,
-      height: 640,
-    });
+    await page.setViewportSize({ width: 1920, height: 900 });
+    for (const pane of [sender, receiver])
+      await resizeContainer(pane.getByTestId("call-container"), {
+        width: 800,
+        height: 600,
+      });
     await expect(receiver.getByTestId("lobby_joinCall")).toBeVisible({
       timeout: 60_000,
     });
@@ -52,25 +54,18 @@ for (const source of ["microphone", "camera"] as const) {
     await observeCall(page.mainFrame(), source, recordPhase, async (peer) => {
       await receiver.getByTestId("lobby_joinCall").click();
       await sender.getByTestId("lobby_joinCall").click();
-      const tiles = receiver.getByTestId("videoTile");
-      await expect(tiles).toHaveCount(2, { timeout: 60_000 });
+      const joined = entries.filter({ hasText: "→ notifyJoined" });
+      await expect(joined).toHaveCount(1);
       await peer.waitForSignal("sender transmits tone and moving video", true);
       await sender.getByTestId("incall_leave").click();
-      await expect(tiles).toHaveCount(1, { timeout: 30_000 });
-      if (
-        await sender
-          .getByRole("button", { name: "Unmount", exact: true })
-          .isVisible()
-      ) {
-        await sender
-          .getByRole("button", { name: "Unmount", exact: true })
-          .click();
-      }
+      await expect(entries.filter({ hasText: "→ notifyHungUp" })).toHaveCount(
+        1,
+      );
       await sender.getByRole("button", { name: "Mount", exact: true }).click();
       await expect(sender.getByTestId("lobby_joinCall")).toBeVisible();
       await setSwitch(control, false);
       await sender.getByTestId("lobby_joinCall").click();
-      await expect(tiles).toHaveCount(2, { timeout: 60_000 });
+      await expect(joined).toHaveCount(2);
       await peer.waitForSignal(
         "sender rejoins with only the other source",
         false,
@@ -97,7 +92,7 @@ for (const source of ["microphone", "camera"] as const) {
             hasText: `${request} acknowledged: `,
           });
           await expect(reply).toHaveCount(1);
-          const data = JSON.parse(
+          const data: unknown = JSON.parse(
             (await reply.innerText()).split("acknowledged: ")[1],
           );
           recordPhase("component handle acknowledgement", {
