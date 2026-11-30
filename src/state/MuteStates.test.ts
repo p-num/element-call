@@ -54,7 +54,7 @@ describe("MuteState", () => {
     } as unknown as MediaDevice<DeviceLabel, SelectedDevice>;
     const mute = new MuteState(testScope, device, true, constant(false));
     const handler = vi.fn(async () => Promise.resolve(false));
-    mute.setHandler(handler);
+    bindHandler(mute, handler);
     available$.next(new Map([["late", { type: "name", name: "Late device" }]]));
     await flushPromises();
     expect(handler).toHaveBeenCalledExactlyOnceWith(true);
@@ -71,7 +71,7 @@ describe("MuteState", () => {
     } as unknown as MediaDevice<DeviceLabel, SelectedDevice>;
     const mute = new MuteState(testScope, device, false, constant(false));
     const handler = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
-    mute.setHandler(handler);
+    bindHandler(mute, handler);
     available$.next(new Map([["late", { type: "name", name: "Late camera" }]]));
     await flushPromises();
     expect(handler).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ describe("MuteState", () => {
     } as unknown as MediaDevice<DeviceLabel, SelectedDevice>;
     const mute = new MuteState(testScope, device, true, constant(false));
     const handler = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
-    mute.setHandler(handler);
+    bindHandler(mute, handler);
     available$.next(new Map([["late", { type: "name", name: "Late device" }]]));
     await flushPromises();
     available$.next(
@@ -109,7 +109,7 @@ describe("MuteState", () => {
     const publication = Promise.withResolvers<boolean>();
     const handler = vi.fn(async () => publication.promise);
     expect(mute.enabled$.value).toBe(false);
-    mute.setHandler(handler);
+    bindHandler(mute, handler);
 
     available$.next(new Map([["late", { type: "name", name: "Late device" }]]));
     await flushPromises();
@@ -132,7 +132,7 @@ describe("MuteState", () => {
     const mute = new MuteState(testScope, device, false, constant(false));
     mute.setEnabled$.value?.(true);
     const handler = vi.fn(async (desired: boolean) => Promise.resolve(desired));
-    mute.setHandler(handler);
+    bindHandler(mute, handler);
     await flushPromises();
     expect(handler).toHaveBeenCalledExactlyOnceWith(true);
     expect(mute.enabled$.value).toBe(true);
@@ -150,7 +150,7 @@ describe("MuteState", () => {
       const mute = new MuteState(testScope, device, false, force$);
       const pending = Promise.withResolvers<void>();
       let capturing = false;
-      mute.setHandler(async (enabled) => {
+      bindHandler(mute, async (enabled) => {
         if (enabled) await pending.promise;
         capturing = enabled;
         if (enabled) throw new Error("failed after enabling the device");
@@ -180,7 +180,7 @@ describe("MuteState", () => {
       constant(false),
     );
     const handler = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
-    mute.setHandler(handler);
+    bindHandler(mute, handler);
     mute.setEnabled$.value?.(false);
     await flushPromises();
     available$.next(new Map());
@@ -207,7 +207,7 @@ describe("MuteState", () => {
         capturing = enabled;
         return capturing;
       });
-      mute.setHandler(handler);
+      bindHandler(mute, handler);
       mute.setEnabled$.value?.(true);
       mute.setEnabled$.value?.(false);
       forced$.next(true);
@@ -226,6 +226,113 @@ describe("MuteState", () => {
       }
     },
   );
+
+  test("rejects a retained control after eligibility is restored", async () => {
+    const forced$ = new BehaviorSubject(false);
+    const mute = new MuteState(
+      testScope,
+      {
+        available$: constant(new Map([["mic", "Microphone"]])),
+        selected$: constant(undefined),
+        select: vi.fn(),
+      },
+      false,
+      forced$,
+    );
+    const handler = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
+    bindHandler(mute, handler);
+    const stale = mute.setEnabled$.value;
+    forced$.next(true);
+    forced$.next(false);
+    stale?.(true);
+    await flushPromises();
+    expect(mute.enabled$.value).toBe(false);
+    expect(handler).not.toHaveBeenCalledWith(true);
+    mute.setEnabled$.value?.(true);
+    await flushPromises();
+    expect(mute.enabled$.value).toBe(true);
+  });
+
+  test("ignores a retired participant's completion and track callback", async () => {
+    const mute = new MuteState(
+      testScope,
+      {
+        available$: constant(new Map([["mic", "Microphone"]])),
+        selected$: constant(undefined),
+        select: vi.fn(),
+      },
+      false,
+      constant(false),
+    );
+    const pending = Promise.withResolvers<boolean>();
+    const oldTrack = {
+      setEnabled: vi.fn(async (enabled: boolean) => Promise.resolve(enabled)),
+    };
+    const old = mute.bindCapture({
+      publish: async () => ({
+        track: oldTrack,
+        enabled: await pending.promise,
+      }),
+    });
+    mute.setEnabled$.value?.(true);
+    mute.setEnabled$.value?.(false);
+    old.dispose();
+    const current = vi.fn(async (enabled: boolean) => Promise.resolve(enabled));
+    const currentTrack = { setEnabled: current };
+    mute.bindCapture({
+      initialTrack: currentTrack,
+      publish: async () =>
+        Promise.resolve({ track: currentTrack, enabled: true }),
+    });
+    await flushPromises();
+    mute.setEnabled$.value?.(true);
+    await flushPromises();
+    expect(mute.enabled$.value).toBe(true);
+    current.mockClear();
+    const retiredTrack = {
+      setEnabled: vi.fn(async (enabled: boolean) => Promise.resolve(enabled)),
+    };
+    old.trackChanged(retiredTrack);
+    pending.resolve(true);
+    await flushPromises();
+    expect(mute.enabled$.value).toBe(true);
+    expect(mute.syncing$.value).toBe(false);
+    expect(current).not.toHaveBeenCalled();
+    expect(retiredTrack.setEnabled).not.toHaveBeenCalled();
+  });
+
+  test("keeps Off when a syncing observer requests it during an enable dispatch", async () => {
+    const mute = new MuteState(
+      testScope,
+      {
+        available$: constant(new Map([["mic", "Microphone"]])),
+        selected$: constant(undefined),
+        select: vi.fn(),
+      },
+      false,
+      constant(false),
+    );
+    const pending = Promise.withResolvers<void>();
+    let capturing = false;
+    const effect = vi.fn(async (enabled: boolean) => {
+      if (enabled) await pending.promise;
+      capturing = enabled;
+      return enabled;
+    });
+    bindHandler(mute, effect);
+    const states: boolean[] = [];
+    mute.enabled$.subscribe((enabled) => states.push(enabled));
+    mute.syncing$.subscribe((syncing) => {
+      if (syncing) mute.setEnabled$.value?.(false);
+    });
+    mute.setEnabled$.value?.(true);
+    expect(effect).toHaveBeenCalledWith(false);
+    pending.resolve();
+    await flushPromises();
+    expect(capturing).toBe(false);
+    expect(states).not.toContain(true);
+    expect(mute.syncing$.value).toBe(false);
+  });
 
   test("should automatically mute if force mute is set", async () => {
     const forceMute$ = new BehaviorSubject<boolean>(false);
@@ -302,8 +409,9 @@ describe("MuteState", () => {
     const handler = vi
       .fn<(desired: boolean) => Promise<boolean>>()
       .mockImplementationOnce(async () => first.promise)
-      .mockImplementationOnce(async () => second.promise);
-    muteState.setHandler(handler);
+      .mockImplementationOnce(async () => second.promise)
+      .mockImplementation(async (enabled) => Promise.resolve(enabled));
+    bindHandler(muteState, handler);
 
     const syncingValues: boolean[] = [];
     muteState.syncing$.subscribe((syncing) => {
@@ -335,21 +443,257 @@ describe("MuteState", () => {
     // setEnabled still updates latest desired state while syncing (push-to-talk).
     setEnabled!(false);
     await flushPromises();
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenNthCalledWith(2, false);
 
     first.resolve(true);
     await flushPromises();
     expect(handler).toHaveBeenCalledTimes(2);
-    expect(handler).toHaveBeenNthCalledWith(2, false);
+    expect(syncingValues.at(-1)).toBe(true);
 
     second.resolve(false);
     await flushPromises();
+    expect(handler).toHaveBeenCalledTimes(3);
+    expect(handler).toHaveBeenLastCalledWith(false);
     expect(syncingValues).toContain(true);
     expect(syncingValues.at(-1)).toBe(false);
   });
 });
 
 describe("MuteStates", () => {
+  test.each(["footer", "eligibility"] as const)(
+    "accepts a queued host choice before later %s input",
+    async (laterInput) => {
+      const deviceMute$ = new Subject<
+        HostRequest<DeviceMuteRequest, DeviceMuteState>
+      >();
+      const available = new Map<string, DeviceLabel>([
+        ["input", { type: "name", name: "Input" }],
+      ]);
+      const audioAvailable$ = new BehaviorSubject(available);
+      const videoAvailable$ = new BehaviorSubject(available);
+      const notifyDeviceMute = vi.fn(async (_state: DeviceMuteState) =>
+        Promise.resolve(),
+      );
+      const mute = new MuteStates(
+        testScope,
+        mockMediaDevices({
+          audioInput: { ...aAudioInput(), available$: audioAvailable$ },
+          videoInput: { ...aVideoInput(), available$: videoAvailable$ },
+        }),
+        { audioEnabled: true, videoEnabled: false },
+        { ...nullHostBridge, deviceMute$, notifyDeviceMute },
+      );
+      const camera = { enabled: false };
+      bindHandler(mute.video, async (enabled) => {
+        camera.enabled = enabled;
+        return Promise.resolve(enabled);
+      });
+      await flushPromises();
+      const reply = vi.fn();
+      let reenter = true;
+      notifyDeviceMute.mockImplementation(async (state) => {
+        if (state.audio_enabled || !reenter) return Promise.resolve();
+        reenter = false;
+        deviceMute$.next({ data: { video_enabled: true }, reply });
+        if (laterInput === "footer") mute.video.setEnabled$.value?.(false);
+        else videoAvailable$.next(new Map());
+        return Promise.resolve();
+      });
+
+      audioAvailable$.next(new Map());
+      await flushPromises();
+      if (laterInput === "eligibility") {
+        videoAvailable$.next(available);
+        await flushPromises();
+      }
+
+      expect.soft(reply).toHaveBeenCalledExactlyOnceWith({
+        audio_enabled: false,
+        video_enabled: true,
+      });
+      expect.soft(camera.enabled).toBe(laterInput === "eligibility");
+      expect.soft(mute.video.enabled$.value).toBe(laterInput === "eligibility");
+      expect(notifyDeviceMute).toHaveBeenLastCalledWith({
+        audio_enabled: false,
+        video_enabled: laterInput === "eligibility",
+      });
+    },
+  );
+
+  test("delivers a request queued by a throwing host reply", async () => {
+    const deviceMute$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const mute = new MuteStates(
+      testScope,
+      mockMediaDevices({ videoInput: aVideoInput() }),
+      { audioEnabled: false, videoEnabled: false },
+      { ...nullHostBridge, deviceMute$ },
+    );
+    const nestedReply = vi.fn();
+    const warn = vi.spyOn(logger, "warn");
+    const failure = new Error("Host reply failed");
+    const reply = vi.fn(() => {
+      deviceMute$.next({ data: { video_enabled: false }, reply: nestedReply });
+      throw failure;
+    });
+
+    deviceMute$.next({ data: { video_enabled: true }, reply });
+    await flushPromises();
+
+    expect(reply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: true,
+    });
+    expect(nestedReply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: false,
+    });
+    expect(warn).toHaveBeenCalledWith(
+      "Could not reply to host mute request",
+      failure,
+    );
+    warn.mockRestore();
+    expect(mute.video.enabled$.value).toBe(false);
+  });
+
+  test("retains a queued camera effect until its later disposal", async () => {
+    const deviceMute$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const mute = new MuteStates(
+      testScope,
+      mockMediaDevices({ videoInput: aVideoInput() }),
+      { audioEnabled: true, videoEnabled: false },
+      { ...nullHostBridge, deviceMute$ },
+    );
+    const videoTrack = {
+      setEnabled: vi.fn(async (enabled: boolean) => Promise.resolve(enabled)),
+    };
+    const video = mute.video.bindCapture({
+      initialTrack: videoTrack,
+      seed: mute.video.captureJoinDecision(),
+      publish: async () =>
+        Promise.resolve({ track: videoTrack, enabled: true }),
+    });
+    video.trackChanged(videoTrack);
+    bindHandler(mute.audio, async (enabled) => {
+      if (!enabled) video.dispose();
+      return Promise.resolve(enabled);
+    });
+    await flushPromises();
+    videoTrack.setEnabled.mockClear();
+
+    deviceMute$.next({
+      data: { audio_enabled: false, video_enabled: true },
+      reply: vi.fn(),
+    });
+    await flushPromises();
+
+    expect(videoTrack.setEnabled).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  test("keeps independent call instances responsive during a host reply", () => {
+    const first$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const second$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    for (const deviceMute$ of [first$, second$]) {
+      new MuteStates(
+        testScope,
+        mockMediaDevices({ videoInput: aVideoInput() }),
+        { audioEnabled: false, videoEnabled: false },
+        { ...nullHostBridge, deviceMute$ },
+      );
+    }
+    const secondReply = vi.fn();
+    let repliesDuringFirstReply = 0;
+    const firstReply = vi.fn(() => {
+      second$.next({ data: { video_enabled: true }, reply: secondReply });
+      repliesDuringFirstReply = secondReply.mock.calls.length;
+    });
+
+    first$.next({ data: {}, reply: firstReply });
+
+    expect(firstReply).toHaveBeenCalledOnce();
+    expect(repliesDuringFirstReply).toBe(1);
+    expect(secondReply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: true,
+    });
+  });
+
+  test.each([false, true])(
+    "preserves newer camera Off during a reentrant combined request (host %s)",
+    async (fromHost) => {
+      const deviceMute$ = new Subject<
+        HostRequest<DeviceMuteRequest, DeviceMuteState>
+      >();
+      const available$ = new BehaviorSubject(
+        new Map<string, DeviceLabel>([
+          ["mic", { type: "name", name: "Microphone" }],
+        ]),
+      );
+      const notifyDeviceMute = vi.fn(async (_state: DeviceMuteState) => {});
+      const mute = new MuteStates(
+        testScope,
+        mockMediaDevices({
+          audioInput: { ...aAudioInput(), available$ },
+          videoInput: aVideoInput(),
+        }),
+        { audioEnabled: true, videoEnabled: false },
+        { ...nullHostBridge, deviceMute$, notifyDeviceMute },
+      );
+      const camera = { enabled: false };
+      bindHandler(mute.audio, async (enabled) => {
+        if (!enabled) available$.next(new Map());
+        return Promise.resolve(enabled);
+      });
+      bindHandler(mute.video, async (enabled) => {
+        camera.enabled = enabled;
+        return Promise.resolve(enabled);
+      });
+      await flushPromises();
+      const nestedReply = vi.fn();
+      let reenter = true;
+      notifyDeviceMute.mockImplementation(async (state) => {
+        if (state.audio_enabled || !reenter) return Promise.resolve();
+        reenter = false;
+        if (fromHost) {
+          deviceMute$.next({
+            data: { video_enabled: false },
+            reply: nestedReply,
+          });
+        } else {
+          mute.video.setEnabled$.value?.(false);
+        }
+        return Promise.resolve();
+      });
+
+      deviceMute$.next({
+        data: { audio_enabled: false, video_enabled: true },
+        reply: vi.fn(),
+      });
+      await flushPromises();
+
+      if (fromHost) {
+        expect.soft(nestedReply).toHaveBeenCalledExactlyOnceWith({
+          audio_enabled: false,
+          video_enabled: false,
+        });
+      }
+      expect.soft(camera.enabled).toBe(false);
+      expect.soft(mute.video.enabled$.value).toBe(false);
+      expect(notifyDeviceMute).toHaveBeenLastCalledWith({
+        audio_enabled: false,
+        video_enabled: false,
+      });
+    },
+  );
+
   function aAudioOutputDevices(): MediaDevice<
     AudioOutputDeviceLabel,
     SelectedAudioOutputDevice
@@ -436,7 +780,7 @@ describe("MuteStates", () => {
       capturing = enabled;
       return capturing;
     });
-    mute.video.setHandler(handler);
+    bindHandler(mute.video, handler);
     deviceMute$.next({ data: { video_enabled: true }, reply: vi.fn() });
     const reply = vi.fn();
     deviceMute$.next({ data: { video_enabled: false }, reply });
@@ -453,6 +797,43 @@ describe("MuteStates", () => {
     });
     expect(handler).toHaveBeenLastCalledWith(false);
     expect(capturing).toBe(false);
+  });
+
+  test("acknowledges a reentrant host choice only after Bend accepts it", async () => {
+    const output = aAudioOutputDevices();
+    const deviceMute$ = new Subject<
+      HostRequest<DeviceMuteRequest, DeviceMuteState>
+    >();
+    const mute = new MuteStates(
+      testScope,
+      mockMediaDevices({
+        audioOutput: output,
+        videoInput: aVideoInput(),
+      }),
+      { audioEnabled: false, videoEnabled: false },
+      { ...nullHostBridge, deviceMute$ },
+    );
+    const publication = Promise.withResolvers<boolean>();
+    bindHandler(mute.video, async (enabled) =>
+      enabled ? publication.promise : false,
+    );
+    const reply = vi.fn();
+    let requested = false;
+    mute.video.syncing$.subscribe((syncing) => {
+      if (!syncing || requested) return;
+      requested = true;
+      output.select("1111");
+      deviceMute$.next({ data: { video_enabled: true }, reply });
+    });
+    mute.video.setEnabled$.value?.(true);
+    expect(reply).toHaveBeenCalledExactlyOnceWith({
+      audio_enabled: false,
+      video_enabled: false,
+    });
+    publication.resolve(true);
+    await flushPromises();
+    expect(mute.video.enabled$.value).toBe(false);
+    expect(mute.video.setEnabled$.value).toBeNull();
   });
 
   test("keeps the host informed and applies its mute requests", async () => {
@@ -533,11 +914,14 @@ describe("MuteStates", () => {
     );
 
     let latestSyncedState: boolean | null = null;
-    muteStates.video.setHandler(async (enabled: boolean): Promise<boolean> => {
-      logger.info(`Video mute state set to: ${enabled}`);
-      latestSyncedState = enabled;
-      return Promise.resolve(enabled);
-    });
+    bindHandler(
+      muteStates.video,
+      async (enabled: boolean): Promise<boolean> => {
+        logger.info(`Video mute state set to: ${enabled}`);
+        latestSyncedState = enabled;
+        return Promise.resolve(enabled);
+      },
+    );
 
     let lastVideoEnabled: boolean = false;
     muteStates.video.enabled$.subscribe((enabled) => {
@@ -570,3 +954,15 @@ describe("MuteStates", () => {
     expect(lastVideoEnabled).toBe(true);
   });
 });
+
+function bindHandler<Label, Selected>(
+  mute: MuteState<Label, Selected>,
+  handler: (enabled: boolean) => Promise<boolean>,
+): void {
+  const track = { setEnabled: handler };
+  mute.bindCapture({
+    initialTrack: track,
+    seed: mute.captureJoinDecision(),
+    publish: async () => ({ track, enabled: await handler(true) }),
+  });
+}

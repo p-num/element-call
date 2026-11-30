@@ -31,7 +31,7 @@ import {
   callViewModelOptionsFromParams,
   type CallViewModel,
   createCallViewModel$,
-  initialPublishRequests,
+  captureJoinPlan,
 } from "../src/state/CallViewModel/CallViewModel";
 import {
   captureSettings,
@@ -122,9 +122,10 @@ export async function createMatrixRTCSdk(
         widget.api
           .setAlwaysOnScreen(true)
           .catch(failed("Failed to make the widget sticky"));
+      const joinPlan = captureJoinPlan(muteStates, mediaDevices, capture);
       const participation = slot.join({
         ...rtcParticipationOptions(urlParams),
-        publish: initialPublishRequests(muteStates, mediaDevices, capture),
+        publish: joinPlan.requests,
       });
       vm = createCallViewModel$(
         scope,
@@ -136,6 +137,7 @@ export async function createMatrixRTCSdk(
           ...callViewModelOptionsFromParams(urlParams),
           encryptionSystem,
           capture,
+          captureJoin: joinPlan.seeds,
           hostBridge,
           // The bundle owns its page, so the body is the space it has
           windowSize$: scope.behavior(observeElementSize$(document.body)),
