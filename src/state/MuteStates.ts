@@ -100,7 +100,11 @@ export class MuteState<Label, Selected> {
     acknowledge: (enabled: boolean) => void,
   ): void {
     this.dispatch(
-      { $: "Set", control: mutePolicy.view(this.state).control, enabled },
+      () => ({
+        $: "Set",
+        control: mutePolicy.view(this.state).control,
+        enabled,
+      }),
       acknowledge,
     );
   }
@@ -316,11 +320,21 @@ export class MuteStates {
 
     hostBridge.deviceMute$.pipe(this.scope.bind()).subscribe((request) => {
       const { audio_enabled, video_enabled } = request.data;
-      this.inputs.run(() => {
+      this.inputs.batch(() => {
         const accepted: Partial<DeviceMuteState> = {};
-        let pending = 1;
-        const reply = (): void => {
-          if (--pending !== 0) return;
+        const apply = <Label, Selected>(
+          mute: MuteState<Label, Selected>,
+          property: keyof DeviceMuteState,
+          enabled: unknown,
+        ): void => {
+          if (typeof enabled !== "boolean") return;
+          mute.requestEnabled(enabled, (acknowledged) => {
+            accepted[property] = acknowledged;
+          });
+        };
+        apply(this.audio, "audio_enabled", audio_enabled);
+        apply(this.video, "video_enabled", video_enabled);
+        this.inputs.run(() => {
           try {
             request.reply({
               audio_enabled: this.audio.enabled$.value,
@@ -330,22 +344,7 @@ export class MuteStates {
           } catch (error) {
             logger.warn("Could not reply to host mute request", error);
           }
-        };
-        const apply = <Label, Selected>(
-          mute: MuteState<Label, Selected>,
-          property: keyof DeviceMuteState,
-          enabled: unknown,
-        ): void => {
-          if (typeof enabled !== "boolean") return;
-          pending++;
-          mute.requestEnabled(enabled, (acknowledged) => {
-            accepted[property] = acknowledged;
-            reply();
-          });
-        };
-        apply(this.audio, "audio_enabled", audio_enabled);
-        apply(this.video, "video_enabled", video_enabled);
-        reply();
+        });
       });
     });
   }
@@ -354,10 +353,25 @@ export class MuteStates {
 class MuteInputs {
   private readonly pending: (() => void)[] = [];
   private running = false;
+  private batchDepth = 0;
 
   public run(input: () => void): void {
     this.pending.push(input);
-    if (this.running) return;
+    this.drain();
+  }
+
+  public batch(enqueue: () => void): void {
+    this.batchDepth++;
+    try {
+      enqueue();
+    } finally {
+      this.batchDepth--;
+      this.drain();
+    }
+  }
+
+  private drain(): void {
+    if (this.running || this.batchDepth > 0) return;
     this.running = true;
     try {
       for (let next = this.pending.shift(); next; next = this.pending.shift()) {
