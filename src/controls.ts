@@ -9,13 +9,14 @@ import { Subject } from "rxjs";
 import { logger } from "matrix-js-sdk/lib/logger";
 import { setSentryReportingEnabled } from "./analytics/SentryReporting.ts";
 import { PosthogAnalytics } from "./analytics/PosthogAnalytics";
+import { markEmbeddedPipError } from "./analytics/EmbeddedCallAttribution";
 
 export interface Controls {
   setUsageAnalyticsEnabled(enabled: boolean): void;
   setSentryReportingEnabled(errors: boolean, performance: boolean): void;
   canEnterPip(): boolean;
-  enablePip(): void;
-  disablePip(): void;
+  enablePip(hostAttemptId?: string): void;
+  disablePip(hostAttemptId?: string): void;
   onPipMediaOrientationUpdate?: (orientation: "landscape" | "portrait") => void;
 
   setAvailableAudioDevices(devices: OutputDevice[]): void;
@@ -163,12 +164,22 @@ window.controls = {
   canEnterPip(): boolean {
     return setPipEnabled$.observed;
   },
-  enablePip(): void {
-    if (!setPipEnabled$.observed) throw new Error("No call is running");
+  enablePip(hostAttemptId): void {
+    if (!setPipEnabled$.observed)
+      throw markEmbeddedPipError(
+        new Error("No call is running"),
+        hostAttemptId,
+        "pipEnable",
+      );
     setPipEnabled$.next(true);
   },
-  disablePip(): void {
-    if (!setPipEnabled$.observed) throw new Error("No call is running");
+  disablePip(hostAttemptId): void {
+    if (!setPipEnabled$.observed)
+      throw markEmbeddedPipError(
+        new Error("No call is running"),
+        hostAttemptId,
+        "pipDisable",
+      );
     setPipEnabled$.next(false);
   },
 

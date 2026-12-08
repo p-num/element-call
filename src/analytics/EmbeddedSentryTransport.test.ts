@@ -17,6 +17,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEmbeddedSentryReporting } from "./EmbeddedSentryTransport";
+import {
+  beginEmbeddedCallAttribution,
+  markEmbeddedPipError,
+} from "./EmbeddedCallAttribution";
 import { setSentryReportingEnabled } from "./SentryReporting";
 
 describe("embedded Sentry requests", () => {
@@ -42,6 +46,53 @@ describe("embedded Sentry requests", () => {
   const metadata = { release: "call-test-release", environment: "test" };
 
   afterEach(() => setSentryReportingEnabled(false, false));
+
+  it("sends attribution only for the exact eligible native request", async () => {
+    setSentryReportingEnabled(true, false);
+    const { client, request } = createClient();
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    let eligible = true;
+    const old = beginEmbeddedCallAttribution(() => eligible);
+    old.acknowledge({
+      hostAttemptId,
+      host: { platform: "ios", build: "86", version: "1.3.20" },
+    });
+    old.end();
+    const capture = async (error: Error) => {
+      client.captureEvent(
+        contaminated(),
+        { originalException: error },
+        new Scope(),
+      );
+      await client.flush(1_000);
+      return serializedEnvelope(request.mock.calls.at(-1)?.[1]?.body);
+    };
+    const valid = await capture(
+      markEmbeddedPipError(new Error(), hostAttemptId, "pipDisable"),
+    );
+    expect(JSON.parse(valid.split("\n")[2]).contexts.call).toEqual({
+      hostAttemptId,
+      hostPlatform: "ios",
+      hostAppBuild: "86",
+      hostAppVersion: "1.3.20",
+      operation: "pipDisable",
+    });
+    expect(valid).not.toContain(widgetUrl);
+    const queued = markEmbeddedPipError(
+      new Error(),
+      hostAttemptId,
+      "pipEnable",
+    );
+    eligible = false;
+    expect(await capture(queued)).not.toContain(hostAttemptId);
+    eligible = true;
+    beginEmbeddedCallAttribution(() => true);
+    expect(
+      await capture(
+        markEmbeddedPipError(new Error(), hostAttemptId, "pipEnable"),
+      ),
+    ).not.toContain(hostAttemptId);
+  });
 
   it.each(["event", "transaction"] as const)(
     "removes private widget data from the serialized %s",

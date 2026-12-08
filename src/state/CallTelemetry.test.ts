@@ -17,6 +17,7 @@ import {
   constant,
   ErrorCode,
   type InitialMicrophonePublication,
+  type MediaStreamStats,
   PeerConnectionTimeoutError,
   type ParticipationState,
 } from "@element-hq/matrixrtc-sdk";
@@ -33,15 +34,99 @@ import { Anonymity, PosthogAnalytics } from "../analytics/PosthogAnalytics";
 import { nullHostBridge } from "../HostBridge";
 import {
   flushPromises,
+  mockAudioTrack,
   mockMatrixRoom,
   mockRTCMember,
   mockRtcMembership,
   mockRTCParticipation,
+  mockVideoTrack,
   MockRTCSession,
   testScope,
 } from "../utils/test";
 
 describe("SDK call telemetry boundaries", () => {
+  it("reports first decoded remote media by kind, keeps recovery, and leaves teardown unknown", () => {
+    const scope = testScope();
+    const audio = new BehaviorSubject<MediaStreamStats>(undefined);
+    const video = new BehaviorSubject<MediaStreamStats>(undefined);
+    const stats = (kind: "audio" | "video"): RTCInboundRtpStreamStats => ({
+      id: kind,
+      trackIdentifier: kind,
+      timestamp: 0,
+      type: "inbound-rtp",
+      kind,
+      ssrc: 1,
+    });
+    const tracks = constant([
+      mockAudioTrack({ stats$: () => audio }),
+      mockVideoTrack({ stats$: () => video }),
+    ]);
+    const peer = mockRTCMember(false, {
+      membership: mockRtcMembership("@remote:example.org", "REMOTE"),
+      tracks$: tracks,
+    });
+    const states = new BehaviorSubject<ParticipationState>({
+      kind: "connected",
+    });
+    const participation = mockRTCParticipation(scope, {
+      remoteMembers$: constant([peer]),
+      state$: states,
+    });
+    const room = mockMatrixRoom({});
+    const events: TelemetryEvent[] = [];
+    observeCallTelemetry(
+      scope,
+      new CallTelemetry({
+        callKind: "dm",
+        componentVersion: "test",
+        hostAppVersion: "unknown",
+        hostAppBuild: "unknown",
+        track: (event) => events.push(event),
+      }),
+      participation,
+      new MockRTCSession(room) as unknown as MatrixRTCSession,
+      room,
+    );
+    audio.next({
+      ...stats("audio"),
+      jitterBufferEmittedCount: 20,
+      concealedSamples: 20,
+    });
+    video.next({ ...stats("video"), framesDecoded: 0, framesReceived: 10 });
+    const lifecycle = (): TelemetryEvent[] =>
+      events.filter((event) => event.eventName === "CallLifecycle");
+    expect(lifecycle().map(({ phase }) => phase)).toEqual([
+      "initiation",
+      "connected",
+    ]);
+    audio.next({
+      ...stats("audio"),
+      jitterBufferEmittedCount: 40,
+      concealedSamples: 20,
+    });
+    audio.next({
+      ...stats("audio"),
+      jitterBufferEmittedCount: 80,
+      concealedSamples: 20,
+    });
+    video.next({ ...stats("video"), framesDecoded: 1 });
+    states.next({ kind: "reconnecting", reason: "media" });
+    states.next({ kind: "connected" });
+    states.next({ kind: "left" });
+    scope.end();
+    expect(
+      lifecycle()
+        .slice(2)
+        .map(({ phase, reason }) => [phase, reason]),
+    ).toEqual([
+      ["firstRemoteAudio", undefined],
+      ["firstRemoteVideo", undefined],
+      ["disconnected", "connectionLost"],
+      ["reconnected", undefined],
+      ["terminated", "unknown"],
+    ]);
+  });
+
   it.each([
     [new DOMException("refused", "NotAllowedError"), "permissionRefused"],
     [new Error("publication failed"), "failed"],

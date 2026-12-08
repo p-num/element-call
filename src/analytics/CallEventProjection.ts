@@ -38,6 +38,7 @@ const endReasons = [
   "empty",
   "slotClosed",
   "connectionLost",
+  "unknown",
 ];
 const coreFields: Fields = {
   callImplementation: oneOf("embedded"),
@@ -119,6 +120,8 @@ const callEventFields = new Map<
         phase: oneOf(
           "initiation",
           "ringing",
+          "firstRemoteAudio",
+          "firstRemoteVideo",
           "connected",
           "disconnected",
           "reconnected",
@@ -150,15 +153,17 @@ const callEventFields = new Map<
     {
       required: {
         ...supplementaryFields,
-        correlationKind: oneOf("binding", "edgeAndAlias"),
-        canonicalRoot: digest,
+        correlationKind: oneOf("binding", "edgeAndAlias", "invitation"),
       },
       optional: {
         sessionId: digest,
+        canonicalRoot: digest,
         participationId: digest,
         participantA: digest,
         participantB: digest,
         previousRoot: digest,
+        invitationId: digest,
+        invitationRole: oneOf("sent", "received"),
       },
     },
   ],
@@ -210,11 +215,18 @@ function hasRequiredContext(
 ): boolean {
   if (eventName === "CallFailure" && properties.phase === "joining")
     return properties.stage !== undefined && properties.step !== undefined;
-  if (eventName === "CallCorrelation")
+  if (eventName === "CallCorrelation") {
+    if (properties.correlationKind === "invitation")
+      return (
+        properties.invitationId !== undefined &&
+        properties.invitationRole !== undefined
+      );
+    if (properties.canonicalRoot === undefined) return false;
     return properties.correlationKind === "binding"
       ? properties.participationId !== undefined
       : properties.participantA !== undefined &&
           properties.participantB !== undefined &&
           properties.previousRoot !== undefined;
+  }
   return true;
 }

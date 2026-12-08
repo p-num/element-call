@@ -5,15 +5,52 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
-import { describe, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CallTelemetry,
+  type LifecycleAcknowledgement,
   type TelemetryEvent,
   type CallTelemetryOptions,
 } from "./CallTelemetry";
 
 describe("call telemetry attempt", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("emits the exact sent invitation only after the current host binds the attempt", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    const events: TelemetryEvent[] = [];
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    const invitationId =
+      "20c18a3199b3a1229e7cb6963fc1ee5c70a82cdda1a2feda5cc8d2e0da20d290";
+    const acknowledgement = Promise.withResolvers<LifecycleAcknowledgement>();
+    const telemetry = new CallTelemetry({
+      callKind: "dm",
+      componentVersion: "test",
+      hostAppVersion: "unknown",
+      hostAppBuild: "unknown",
+      track: (event) => events.push(event),
+      lifecycleOwner: "host",
+      reportLifecycle: vi.fn().mockReturnValue(acknowledgement.promise),
+    });
+    await telemetry.invitationSent("$fixture-invite");
+    expect(events.some((event) => event.correlationKind === "invitation")).toBe(
+      false,
+    );
+    acknowledgement.resolve({ hostAttemptId });
+    await telemetry.invitationSent("$fixture-invite");
+    expect(
+      events.filter((event) => event.correlationKind === "invitation"),
+    ).toEqual([
+      expect.objectContaining({
+        attemptId: hostAttemptId,
+        invitationId,
+        invitationRole: "sent",
+      }),
+    ]);
+  });
+
   it("never resurrects an invalidated accepted attempt's usage, bridge or error callbacks", () => {
     let current = true;
     const bridge = vi.fn();

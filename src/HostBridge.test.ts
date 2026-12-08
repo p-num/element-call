@@ -158,6 +158,39 @@ describe("createWidgetHostBridge", () => {
     expect(JSON.stringify(transport.send.mock.calls)).not.toContain("secret");
   });
 
+  test("accepts native attribution from the lifecycle reply and drops response extras", async () => {
+    const transport = mockTransport();
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    const report = {
+      phase: "firstRemoteAudio" as const,
+      componentAttemptId: "12345678-1234-4234-8234-123456789abc",
+    };
+    transport.send
+      .mockResolvedValueOnce({
+        hostAttemptId,
+        hostPlatform: "ios",
+        hostAppVersion: "1.3.20",
+        hostAppBuild: "86",
+        roomId: "private-room",
+      })
+      .mockResolvedValueOnce({
+        hostAttemptId,
+        hostPlatform: "ios",
+        hostAppVersion: "1.3.20",
+        hostAppBuild: "private-build",
+      });
+    const bridge = createWidgetHostBridge(
+      mockWidget({ transport } as unknown as Partial<WidgetApi>),
+    );
+    expect(await bridge.notifyCallTelemetry!(report)).toEqual({
+      hostAttemptId,
+      host: { platform: "ios", version: "1.3.20", build: "86" },
+    });
+    expect(await bridge.notifyCallTelemetry!(report)).toEqual({
+      hostAttemptId,
+    });
+  });
+
   describe("telling the host what Element Call is doing", () => {
     test("asks to be kept on screen, and to stop being", async () => {
       const setAlwaysOnScreen = vi.fn().mockResolvedValue(true);
