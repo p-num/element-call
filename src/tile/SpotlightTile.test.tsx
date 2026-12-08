@@ -176,7 +176,7 @@ test("SpotlightTile displays ringing media", async () => {
   const vm = createRingingMedia({
     pickupState$,
     id: "test",
-    intent: "audio",
+    intent: "video",
     userId: "@alice:example.org",
     displayName$: constant("Alice"),
     mxcAvatarUrl$: constant(undefined),
@@ -206,7 +206,7 @@ test("SpotlightTile displays ringing media", async () => {
   expect(await axe(container)).toHaveNoViolations();
   // Alice should be in the spotlight with the right status
   screen.getByText("Alice");
-  screen.getByText("Calling…");
+  screen.getByText("Video call · Calling…");
 
   // Now we time out ringing to Alice
   act(() => pickupState$.next("timeout"));

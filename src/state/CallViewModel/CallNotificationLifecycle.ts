@@ -39,7 +39,7 @@ import { type Behavior, type ObservableScope } from "@element-hq/matrixrtc-sdk";
 export type AutoLeaveReason = "allOthersLeft" | "timeout" | "decline";
 
 export interface RingAttempt {
-  intent: RTCCallIntent;
+  intent: RTCCallIntent | undefined;
   /**
    * The user ID of the recipient being rung.
    */
@@ -155,7 +155,7 @@ export function createCallNotificationLifecycle$({
         );
 
         return of({
-          intent: notificationEvent["m.call.intent"] ?? "audio",
+          intent: notificationEvent["m.call.intent"],
           recipient,
           outcome$: race(timeout$, accept$, decline$).pipe(
             take(1),

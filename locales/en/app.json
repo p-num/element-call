@@ -278,7 +278,9 @@
   "version": "{{productName}} version: {{version}}",
   "video_tile": {
     "always_show": "Always show",
+    "call": "Call",
     "call_ended": "Call ended",
+    "call_progress_with_type": "{{type}} · {{progress}}",
     "calling": "Calling…",
     "camera_starting": "Video loading...",
     "collapse": "Collapse",
@@ -286,6 +288,8 @@
     "mute_for_me": "Mute for me",
     "muted_for_me": "Muted for me",
     "screen_share_volume": "Screen share volume",
+    "video_call": "Video call",
+    "voice_call": "Voice call",
     "volume": "Volume",
     "waiting_for_media": "Waiting for media..."
   }

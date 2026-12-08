@@ -33,9 +33,9 @@ widgetTest(
       .contentFrame();
     // We should show a ringing tile, let's check for that
     await expect(
-      brooksFrame
-        .getByTestId("videoTile")
-        .filter({ has: brooksFrame.getByText("Calling…") }),
+      brooksFrame.getByTestId("videoTile").filter({
+        has: brooksFrame.getByText("Voice call · Calling…", { exact: true }),
+      }),
     ).toBeVisible();
 
     await expect(whistler.page.getByText("Incoming voice call")).toBeVisible();
@@ -128,7 +128,9 @@ widgetTest(
       brooksFrame
         .getByTestId("videoTile")
         .filter({ has: brooksFrame.getByText(whistler.displayName) })
-        .filter({ has: brooksFrame.getByText("Calling…") }),
+        .filter({
+          has: brooksFrame.getByText("Video call · Calling…", { exact: true }),
+        }),
     ).toBeVisible();
 
     await expect(whistler.page.getByText("Incoming video call")).toBeVisible();
@@ -216,7 +218,9 @@ widgetTest(
       brooksFrame
         .getByTestId("videoTile")
         .filter({ has: brooksFrame.getByText(whistler.displayName) })
-        .filter({ has: brooksFrame.getByText("Calling…") }),
+        .filter({
+          has: brooksFrame.getByText("Video call · Calling…", { exact: true }),
+        }),
     ).toBeVisible();
 
     await expect(whistler.page.getByText("Incoming video call")).toBeVisible();
