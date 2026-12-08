@@ -6,7 +6,15 @@ Please see LICENSE in the repository root for full details.
 */
 
 import { webcrypto } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createClient, EventType, MatrixEvent, Room } from "matrix-js-sdk";
 import {
   CallMembership,
@@ -46,6 +54,8 @@ import {
 
 describe("SDK call telemetry boundaries", () => {
   it("reports first decoded remote media by kind, keeps recovery, and leaves teardown unknown", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => vi.useRealTimers());
     const scope = testScope();
     const audio = new BehaviorSubject<MediaStreamStats>(undefined);
     const video = new BehaviorSubject<MediaStreamStats>(undefined);
@@ -99,6 +109,7 @@ describe("SDK call telemetry boundaries", () => {
       "initiation",
       "connected",
     ]);
+    vi.advanceTimersByTime(60_000);
     audio.next({
       ...stats("audio"),
       jitterBufferEmittedCount: 40,

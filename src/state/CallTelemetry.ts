@@ -19,6 +19,7 @@ import {
 import {
   catchError,
   combineLatest,
+  concat,
   distinctUntilChanged,
   EMPTY,
   filter,
@@ -130,7 +131,6 @@ export function observeCallTelemetry(
         ),
         switchMap((tracks) => merge(...tracks.map(decodedMedia))),
         take(1),
-        takeUntil(timer(45_000)),
         scope.bind(),
       )
       .subscribe(() => telemetry.remoteMedia(kind));
@@ -243,7 +243,10 @@ function remoteTracks(members: RemoteRTCMember[]) {
 }
 
 function decodedMedia(track: MediaTrack) {
-  return track.stats$(250).pipe(
+  return concat(
+    track.stats$(250).pipe(takeUntil(timer(15_000))),
+    track.stats$(1000),
+  ).pipe(
     filter((stats) => hasDecodedRemoteMedia(track.kind, stats)),
     catchError(() => EMPTY),
   );
