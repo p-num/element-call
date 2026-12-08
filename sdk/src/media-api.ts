@@ -55,6 +55,28 @@ export interface VideoProcessor {
   destroy(): Promise<void>;
 }
 
+export type CaptureSource = "microphone" | "camera";
+export type CaptureRequest = Extract<PublishRequest, { source: CaptureSource }>;
+export type CallInterruption =
+  | { kind: "normal" | "interrupted" }
+  | { kind: "resuming"; ready?: readonly CaptureSource[] }
+  | {
+      kind: "unavailable";
+      sources?: readonly CaptureSource[];
+      ready?: readonly CaptureSource[];
+    };
+
+export const interruptionField = "io.letro.call.interruption";
+
+export function membershipInterruption(
+  data: Record<string, unknown>,
+): CallInterruption {
+  const kind = data[interruptionField];
+  return kind === "interrupted" || kind === "resuming" || kind === "unavailable"
+    ? { kind }
+    : { kind: "normal" };
+}
+
 /**
  * One thing to publish: a source, where to capture it from and how to encode
  * it. Where the device and the settings are left out, the browser's and

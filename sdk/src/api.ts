@@ -20,6 +20,8 @@ import { type Observable } from "rxjs";
 import { type Behavior } from "./reactive/Behavior";
 import {
   type LocalAudioMediaTrack,
+  type CallInterruption,
+  type CaptureRequest,
   type InitialMicrophonePublication,
   type LocalMemberMedia,
   type LocalVideoMediaTrack,
@@ -84,6 +86,8 @@ export interface RTCSlot {
 // Participation
 
 export interface RTCParticipationOptions {
+  /** Call-scoped native availability. Components without a native host leave this unset. */
+  interrupted$?: Behavior<boolean>;
   /**
    * Published at the join; `publish` on the participation adds to it from then
    * on. Kept as an option, rather than only the method, because the LiveKit
@@ -160,6 +164,8 @@ export type ParticipationState =
 /** The span between our `join()` of a slot and our `leave()`. */
 export interface RTCParticipation {
   readonly slot: RTCSlot;
+  readonly interruption$: Behavior<CallInterruption>;
+  setCaptureIntent(request: CaptureRequest, enabled: boolean): void;
   /** Ends local media immediately and shares the bounded membership-departure result. */
   leave(): Promise<boolean>;
   state$: Behavior<ParticipationState>;
@@ -284,6 +290,7 @@ export interface RTCMember {
   deviceId: string;
   /** The membership's own id; what the Matrix 2.0 identity is derived from. */
   memberId: string;
+  legacyJoinId?: string;
   /** Which transport this member is on; undefined when the membership has none. */
   transport$: Behavior<TransportMetadata | undefined>;
   /** What the member's application says about itself, e.g. `m.call.intent`. */

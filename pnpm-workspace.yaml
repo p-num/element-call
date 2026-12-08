@@ -62,3 +62,4 @@ overrides:
   "dompurify": "^3.4.11"
 patchedDependencies:
   livekit-client@2.23.0: patches/livekit-client@2.23.0.patch
+  matrix-js-sdk@44.0.0-letro.2: patches/matrix-js-sdk@44.0.0-letro.2.patch

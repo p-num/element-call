@@ -27,11 +27,13 @@ const defaultHandler: Handler = async (desired) => Promise.resolve(desired);
 /** The user's capture choice and the device state allowed by this call. */
 export class MuteState<Label, Selected> {
   private handler = { apply: defaultHandler };
-  private desired: boolean;
+  private readonly desired: BehaviorSubject<boolean>;
+  public readonly captureIntent$: Behavior<boolean>;
   private controls?: object;
   private ended = false;
   private pending?: { readonly target: boolean };
   private needsRepair = false;
+  private reportedUnavailable = false;
 
   private readonly enabled = new BehaviorSubject(false);
   private readonly syncing = new BehaviorSubject(false);
@@ -45,13 +47,17 @@ export class MuteState<Label, Selected> {
     device: MediaDevice<Label, Selected>,
     enabledByDefault: boolean,
     forceMute$: Observable<boolean>,
+    private readonly interrupted$: Behavior<boolean> = constant(false),
   ) {
-    this.desired = enabledByDefault;
+    this.desired = new BehaviorSubject(enabledByDefault);
     this.enabled$ = scope.behavior(this.enabled);
     this.syncing$ = scope.behavior(this.syncing);
     const controls$ = scope.behavior(
-      combineLatest([device.available$, forceMute$]).pipe(
-        map(([available, forced]) => !forced && available.size > 0),
+      combineLatest([device.available$, forceMute$, interrupted$]).pipe(
+        map(
+          ([available, forced, held]) =>
+            !forced && (held || available.size > 0),
+        ),
         distinctUntilChanged(),
         map((eligible) => {
           logger.info(
@@ -59,26 +65,36 @@ export class MuteState<Label, Selected> {
           );
           const controls = eligible ? {} : undefined;
           this.controls = controls;
-          if (!eligible) {
-            this.enabled.next(false);
-            this.apply(false);
-          } else if (this.handler.apply === defaultHandler) {
-            this.enabled.next(this.desired);
-          } else {
-            this.reconcile();
-          }
           return controls;
         }),
       ),
     );
+    this.captureIntent$ = scope.behavior(
+      combineLatest(
+        [controls$, this.desired],
+        (controls, desired) => !!controls && desired,
+      ),
+    );
+    controls$.pipe(scope.bind()).subscribe((controls) => {
+      if (this.controls !== controls) return;
+      if (!controls) {
+        this.enabled.next(false);
+        this.apply(false);
+      } else if (interrupted$.value || this.handler.apply === defaultHandler) {
+        this.enabled.next(this.desired.value);
+      } else {
+        this.reconcile();
+      }
+    });
     this.setEnabled$ = scope.behavior(
       controls$.pipe(
         map((controls) =>
           controls
             ? (enabled: boolean) => {
                 if (this.controls !== controls) return;
-                this.desired = enabled;
-                this.reconcile();
+                this.desired.next(enabled);
+                if (interrupted$.value) this.enabled.next(enabled);
+                else this.reconcile();
               }
             : null,
         ),
@@ -95,6 +111,17 @@ export class MuteState<Label, Selected> {
         ),
       ),
     );
+    interrupted$
+      .pipe(distinctUntilChanged(), scope.bind())
+      .subscribe((held) => {
+        if (!held) return;
+        this.handler = { apply: this.handler.apply };
+        this.pending = undefined;
+        this.needsRepair = false;
+        this.reportedUnavailable = false;
+        this.syncing.next(false);
+        this.enabled.next(this.target);
+      });
     scope.onEnd(() => {
       this.ended = true;
       this.controls = undefined;
@@ -103,6 +130,20 @@ export class MuteState<Label, Selected> {
 
   public get allowsEnabledTrack(): boolean {
     return !!this.controls && (this.pending?.target ?? this.enabled.value);
+  }
+
+  public captureUnavailable(): void {
+    if (!this.ended && this.target && !this.interrupted$.value) {
+      this.reportedUnavailable = true;
+      this.enabled.next(false);
+    }
+  }
+
+  public captureRecovered(): void {
+    if (!this.reportedUnavailable) return;
+    this.reportedUnavailable = false;
+    if (!this.ended && this.target && !this.interrupted$.value)
+      this.enabled.next(true);
   }
 
   public setHandler(handler: Handler): void {
@@ -125,11 +166,12 @@ export class MuteState<Label, Selected> {
   }
 
   private get target(): boolean {
-    return !!this.controls && this.desired;
+    return !!this.controls && this.desired.value;
   }
 
   private reconcile(): void {
     if (
+      !this.interrupted$.value &&
       !this.pending &&
       (this.needsRepair || this.enabled.value !== this.target)
     ) {
@@ -196,12 +238,14 @@ export class MuteStates {
     this.mediaDevices.audioInput,
     this.initialMuteState.audioEnabled,
     constant(false),
+    this.hostBridge.interrupted$,
   );
   public readonly video = new MuteState(
     this.scope,
     this.mediaDevices.videoInput,
     this.initialMuteState.videoEnabled,
     this.isEarpiece$,
+    this.hostBridge.interrupted$,
   );
 
   public constructor(
@@ -211,7 +255,7 @@ export class MuteStates {
       audioEnabled: boolean;
       videoEnabled: boolean;
     },
-    hostBridge: HostBridge,
+    private readonly hostBridge: HostBridge,
   ) {
     // Keep the host informed of our mute state
     const muteState$ = combineLatest(

@@ -37,6 +37,33 @@ mockConfig({});
 describe.each(["microphone", "camera"] as const)(
   "%s mute binding",
   (source) => {
+    it("delivers the accepted On to participation before publishing a newly available input", async () => {
+      const call = captureCall(source, true);
+      const accepted = vi.mocked(call.participation.setCaptureIntent);
+      const admissions: boolean[] = [];
+      vi.mocked(call.participation.publish).mockImplementation(
+        async (request) => {
+          const current =
+            accepted.mock.calls.findLast(
+              ([capture]) => capture.source === request.source,
+            )?.[1] === true;
+          admissions.push(current);
+          if (!current) throw new Error("Capture is disabled");
+          call.tracks$.next([call.track]);
+          return Promise.resolve(call.track);
+        },
+      );
+      expect(call.mute.captureIntent$.value).toBe(false);
+      call.available$.next(
+        new Map([["input", { type: "name", name: "Input" }]]),
+      );
+      await flushPromises();
+      expect(admissions).toEqual([true]);
+      expect(call.mute.captureIntent$.value).toBe(true);
+      expect(call.mute.enabled$.value).toBe(true);
+      expect(call.track.setEnabled).not.toHaveBeenCalledWith(false);
+    });
+
     it("allows the published track to arrive before enable settles", async () => {
       const call = captureCall(source);
       const publication = Promise.withResolvers<typeof call.track>();
@@ -131,10 +158,17 @@ describe.each(["microphone", "camera"] as const)(
   },
 );
 
-function captureCall(source: "microphone" | "camera") {
+function captureCall(
+  source: "microphone" | "camera",
+  initiallyMissingWantedInput = false,
+) {
   const scope = testScope();
   const available$ = new BehaviorSubject(
-    new Map<string, DeviceLabel>([["input", { type: "name", name: "Input" }]]),
+    new Map<string, DeviceLabel>(
+      initiallyMissingWantedInput
+        ? []
+        : [["input", { type: "name", name: "Input" }]],
+    ),
   );
   const input = { available$, selected$: constant(undefined), select: vi.fn() };
   const mediaDevices = mockMediaDevices({
@@ -144,7 +178,10 @@ function captureCall(source: "microphone" | "camera") {
   const muteStates = new MuteStates(
     scope,
     mediaDevices,
-    { audioEnabled: false, videoEnabled: false },
+    {
+      audioEnabled: initiallyMissingWantedInput && source === "microphone",
+      videoEnabled: initiallyMissingWantedInput && source === "camera",
+    },
     nullHostBridge,
   );
   const tracks$ = new BehaviorSubject<

@@ -315,6 +315,97 @@ describe("createRTCParticipation", () => {
     );
   });
 
+  it("combines membership and interruption without resuming a departed member", async () => {
+    const interrupted$ = new BehaviorSubject(true);
+    const { participation, fake, scope } = setup({ interrupted$ });
+    fake.prepared.resolve({ canDelegateDelayedLeave: false });
+    await flushPromises();
+    expect(fake.setPublishing).not.toHaveBeenCalledWith(true);
+    interrupted$.next(false);
+    expect(fake.setPublishing).toHaveBeenLastCalledWith(true);
+    interrupted$.next(true);
+    expect(fake.setPublishing).toHaveBeenLastCalledWith(false);
+    void participation.leave();
+    interrupted$.next(false);
+    expect(fake.setPublishing).toHaveBeenLastCalledWith(false);
+    scope.end();
+  });
+
+  it("overwrites queued hold metadata with the latest joined state while preserving other application fields", async () => {
+    const interrupted$ = new BehaviorSubject(false);
+    const field = "io.letro.call.interruption";
+    const { mockedSession, scope, fake, members$ } = setup({
+      interrupted$,
+      applicationData: { initial: true },
+    });
+    const sending = Promise.withResolvers<void>();
+    const update = vi.fn(async () => sending.promise);
+    mockedSession.updateApplicationData = update;
+    const local = {
+      ...own,
+      applicationData$: constant({
+        type: "m.call",
+        "m.call.intent": "audio",
+        shared: 2,
+        capabilities: { holdHint: true },
+      }),
+    };
+    members$.next([local]);
+    interrupted$.next(true);
+    await flushPromises();
+    expect(update).not.toHaveBeenCalled();
+    fake.prepared.resolve({ canDelegateDelayedLeave: false });
+    await flushPromises();
+    expect(update).toHaveBeenLastCalledWith({
+      initial: true,
+      shared: 2,
+      capabilities: { holdHint: true },
+      [field]: "interrupted",
+    });
+    interrupted$.next(false);
+    await flushPromises();
+    expect(update).toHaveBeenLastCalledWith({
+      initial: true,
+      shared: 2,
+      capabilities: { holdHint: true },
+    });
+    scope.end();
+    interrupted$.next(true);
+    sending.resolve();
+    await flushPromises();
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the current validated local join when an older membership of the same device remains visible", async () => {
+    const interrupted$ = new BehaviorSubject(true);
+    const { mockedSession, scope, fake, members$ } = setup({ interrupted$ });
+    Object.defineProperty(mockedSession, "localLegacyJoinId", {
+      value: "b".repeat(32),
+    });
+    const update = vi.fn(async () => {});
+    mockedSession.updateApplicationData = update;
+    const stale = {
+      ...own,
+      legacyJoinId: "a".repeat(32),
+      applicationData$: constant({ stale: true }),
+    };
+    members$.next([stale]);
+    fake.prepared.resolve({ canDelegateDelayedLeave: false });
+    await flushPromises();
+    expect(update).not.toHaveBeenCalled();
+    const current = {
+      ...own,
+      legacyJoinId: "b".repeat(32),
+      applicationData$: constant({ active: true }),
+    };
+    members$.next([stale, current]);
+    expect(update).toHaveBeenLastCalledWith({
+      active: true,
+      "io.letro.call.interruption": "interrupted",
+    });
+    scope.end();
+  });
+
   it("publishes only while joined", async () => {
     const { participation, session, fake, scope } = setup();
     const ended = vi.fn();

@@ -8,6 +8,8 @@ Please see LICENSE in the repository root for full details.
 
 import {
   type Behavior,
+  type CallInterruption,
+  constant,
   type MediaStreamStats,
   type ObservableScope,
   trackBySource$,
@@ -41,6 +43,7 @@ export type UserMediaViewModel =
 
 export interface BaseUserMediaViewModel extends BaseMemberMediaViewModel {
   type: "user";
+  interruption$: Behavior<CallInterruption>;
   speaking$: Behavior<boolean>;
   audioEnabled$: Behavior<boolean>;
   videoEnabled$: Behavior<boolean>;
@@ -65,6 +68,7 @@ export interface BaseUserMediaInputs extends Omit<
   "audioSource" | "videoSource"
 > {
   rtcBackendIdentity: string;
+  interruption$?: Behavior<CallInterruption>;
   handRaised$: Behavior<Date | null>;
   reaction$: Behavior<ReactionOption | null>;
 }
@@ -73,6 +77,7 @@ export function createBaseUserMedia(
   scope: ObservableScope,
   {
     rtcBackendIdentity,
+    interruption$ = constant<CallInterruption>({ kind: "normal" }),
     handRaised$,
     reaction$,
     ...inputs
@@ -119,6 +124,7 @@ export function createBaseUserMedia(
       videoSource: "camera",
     }),
     type: "user",
+    interruption$,
     // What a call calls speaking is the microphone carrying sound
     speaking$: scope.behavior(
       trackBySource$(scope, tracks$, "microphone").pipe(

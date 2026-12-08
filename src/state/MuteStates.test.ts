@@ -45,6 +45,61 @@ afterEach(() => {
 });
 
 describe("MuteState", () => {
+  test("accepts choices during a hold while an obsolete enable is outstanding", async () => {
+    const held = new BehaviorSubject(false);
+    const device = {
+      ...mockMediaDevices({}).audioInput,
+      available$: constant(
+        new Map<string, DeviceLabel>([["mic", { type: "name", name: "Mic" }]]),
+      ),
+    };
+    const mute = new MuteState(testScope, device, false, constant(false), held);
+    const enabling = Promise.withResolvers<boolean>();
+    const handler = vi.fn(async (on: boolean) =>
+      on ? enabling.promise : Promise.resolve(false),
+    );
+    mute.setHandler(handler);
+    mute.setEnabled$.value?.(true);
+    expect(handler).toHaveBeenCalledWith(true);
+
+    held.next(true);
+    mute.setEnabled$.value?.(false);
+    expect(mute.syncing$.value).toBe(false);
+    expect(mute.enabled$.value).toBe(false);
+    expect(mute.captureIntent$.value).toBe(false);
+    mute.toggle$.value?.();
+    expect(mute.captureIntent$.value).toBe(true);
+    expect(mute.enabled$.value).toBe(true);
+    expect(handler.mock.calls.filter(([on]) => on)).toHaveLength(1);
+    mute.toggle$.value?.();
+    enabling.resolve(true);
+    await flushPromises();
+    held.next(false);
+    expect(mute.captureIntent$.value).toBe(false);
+    expect(mute.enabled$.value).toBe(false);
+  });
+
+  test.each([true, false])(
+    "restores truthful capture display after SDK recovery with latest choice %s",
+    (choice) => {
+      const device = {
+        ...mockMediaDevices({}).audioInput,
+        available$: constant(
+          new Map<string, DeviceLabel>([
+            ["mic", { type: "name", name: "Mic" }],
+          ]),
+        ),
+      };
+      const mute = new MuteState(testScope, device, true, constant(false));
+      mute.captureUnavailable();
+      expect(mute.enabled$.value).toBe(false);
+      if (!choice) mute.setEnabled$.value?.(false);
+      mute.captureRecovered();
+      expect(mute.enabled$.value).toBe(choice);
+      expect(mute.captureIntent$.value).toBe(choice);
+    },
+  );
+
   test("keeps a late device muted when capture is refused", async () => {
     const available$ = new BehaviorSubject(new Map<string, DeviceLabel>());
     const device = {

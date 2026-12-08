@@ -14,12 +14,13 @@ import {
 } from "@playwright/test";
 
 import { SpaHelpers } from "./spa-helpers";
+import { advertiseFirstMemberAsHeld } from "./utils/held-member";
 
 async function setupTwoUserSpaCall(
   browser: Browser,
   page: Page,
   browserName: string,
-  opts: { disableGuestLeaveDelegation?: boolean } = {},
+  opts: { disableGuestLeaveDelegation?: boolean; heldSender?: boolean } = {},
 ): Promise<{ guestPage: Page }> {
   test.skip(
     browserName === "firefox",
@@ -41,6 +42,7 @@ async function setupTwoUserSpaCall(
     },
   );
 
+  if (opts.heldSender) await advertiseFirstMemberAsHeld(page);
   await SpaHelpers.createCall(page, "Androl", "HelloCall", true, "2_0");
 
   const inviteLink = await SpaHelpers.getCallInviteLink(page);
@@ -84,6 +86,25 @@ async function setupTwoUserSpaCall(
 
   return { guestPage };
 }
+
+test("shows a held sticky membership to a late joining standalone peer", async ({
+  browser,
+  page,
+  browserName,
+}) => {
+  const { guestPage } = await setupTwoUserSpaCall(browser, page, browserName, {
+    heldSender: true,
+  });
+  try {
+    await expect(
+      guestPage.getByText("Temporarily on hold").first(),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Temporarily on hold")).toHaveCount(0);
+    await expect(guestPage.getByTestId("audio").first()).toBeAttached();
+  } finally {
+    await guestPage.context().close();
+  }
+});
 
 test("One to One call using matrix rtc 2.0 aka sticky events", async ({
   browser,

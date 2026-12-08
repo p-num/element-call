@@ -17,6 +17,7 @@ import {
   constant,
   ErrorCode,
   type InitialMicrophonePublication,
+  type CallInterruption,
   PeerConnectionTimeoutError,
   type ParticipationState,
 } from "@element-hq/matrixrtc-sdk";
@@ -42,6 +43,56 @@ import {
 } from "../utils/test";
 
 describe("SDK call telemetry boundaries", () => {
+  it("reports failed recovery through diagnostics while keeping the connected attempt", () => {
+    const scope = testScope();
+    const interruption$ = new BehaviorSubject<CallInterruption>({
+      kind: "normal",
+    });
+    const room = mockMatrixRoom({});
+    const events: TelemetryEvent[] = [];
+    const failure = vi.fn();
+    const telemetry = new CallTelemetry({
+      callKind: "dm",
+      componentVersion: "test",
+      hostAppVersion: "test",
+      hostAppBuild: "test",
+      track: (event) => events.push(event),
+      reportFailure: failure,
+    });
+    const participation = { ...mockRTCParticipation(scope), interruption$ };
+    observeCallTelemetry(
+      scope,
+      telemetry,
+      participation,
+      new MockRTCSession(room) as unknown as MatrixRTCSession,
+      room,
+    );
+    interruption$.next({ kind: "interrupted" });
+    interruption$.next({ kind: "resuming" });
+    interruption$.next({ kind: "normal" });
+    expect(failure).not.toHaveBeenCalled();
+    interruption$.next({ kind: "unavailable", sources: ["camera"] });
+    expect(failure).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        cause: "cameraRecoveryFailed",
+        phase: "inCall",
+      }),
+    );
+    expect(
+      events.filter(
+        (event) =>
+          event.eventName === "CallFailure" || event.phase === "terminated",
+      ),
+    ).toEqual([]);
+    interruption$.next({ kind: "normal" });
+    telemetry.end();
+    expect(
+      events
+        .filter((event) => event.eventName === "CallJoinOutcome")
+        .map((event) => event.outcome),
+    ).toEqual(["connected"]);
+  });
+
   it.each([
     [new DOMException("refused", "NotAllowedError"), "permissionRefused"],
     [new Error("publication failed"), "failed"],

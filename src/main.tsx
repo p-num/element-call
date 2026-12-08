@@ -29,7 +29,7 @@ import { Initializer } from "./initializer";
 import { AppViewModel } from "./state/AppViewModel";
 import { globalScope } from "./state/ObservableScope";
 import { getUrlParams } from "./UrlParams";
-import { deferHostReportingUntilReady } from "./controls";
+import { bindCallInterruption, deferHostReportingUntilReady } from "./controls";
 
 initRageshake().catch((e) => {
   logger.error("Failed to initialize rageshake", e);
@@ -63,6 +63,7 @@ const {
   sentryCrashReportingEnabled,
   sentryPerformanceReportingEnabled,
 } = getUrlParams();
+const interruption = isWidget ? bindCallInterruption() : undefined;
 const applyHostReportingChoices =
   import.meta.env.VITE_PACKAGE === "embedded" &&
   isWidget &&
@@ -98,6 +99,7 @@ Initializer.initBeforeReact()
             })
           }
           widget={widget}
+          interruption={interruption}
           applyHostReportingChoices={applyHostReportingChoices}
         />
       </StrictMode>,

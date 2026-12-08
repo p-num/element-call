@@ -66,7 +66,11 @@ import {
 import { createKeyRotationSuppressed$ } from "./matrixrtc/JsRtcSessionBehaviors";
 import { type TransportRegistry } from "./matrixrtc/Transports";
 import { participationState } from "./participationState";
-import { type InitialMicrophonePublication } from "./media-api";
+import {
+  type CallInterruption,
+  type InitialMicrophonePublication,
+  interruptionField,
+} from "./media-api";
 
 /** What the slot lends a participation. */
 export interface ParticipationDeps {
@@ -127,6 +131,7 @@ export function createRTCParticipation(
     slotId: jsSdkSession.slotId,
     ownMembershipIdentity,
     publish: options.publish,
+    interrupted$: options.interrupted$,
     encryptionSystem,
     mediaKeys$: mediaKeys$(jsSdkSession),
     timings,
@@ -163,6 +168,29 @@ export function createRTCParticipation(
     })),
   );
 
+  const interrupted$ = options.interrupted$ ?? constant(false);
+  const interruption$ =
+    backend.local.interruption$ ??
+    scope.behavior<CallInterruption>(
+      interrupted$.pipe(
+        map((held) => ({ kind: held ? "interrupted" : "normal" })),
+      ),
+    );
+  const joinApplicationData = (): Record<string, unknown> | undefined => {
+    const status = interruption$.value.kind;
+    if (status === "normal") {
+      if (
+        !options.applicationData ||
+        !(interruptionField in options.applicationData)
+      )
+        return options.applicationData;
+      const metadata = { ...options.applicationData };
+      delete metadata[interruptionField];
+      return metadata;
+    }
+    return { ...options.applicationData, [interruptionField]: status };
+  };
+
   const localMembership = createLocalMembership$({
     scope,
     delegateDelayedLeave: async (delayId) =>
@@ -184,7 +212,7 @@ export function createRTCParticipation(
           encryptMedia: encryptionSystem.kind !== E2eeType.NONE,
           matrixRTCMode,
           sendNotificationType: options.sendNotificationType,
-          applicationData: options.applicationData,
+          applicationData: joinApplicationData(),
           timings,
           delayedLeave,
         },
@@ -234,7 +262,9 @@ export function createRTCParticipation(
           members.find(
             (member) =>
               member.local &&
-              member.memberId === ownMembershipIdentity.memberId,
+              member.memberId === ownMembershipIdentity.memberId &&
+              (jsSdkSession.localLegacyJoinId === undefined ||
+                member.legacyJoinId === jsSdkSession.localLegacyJoinId),
           ) ?? null,
       ),
     ),
@@ -263,13 +293,60 @@ export function createRTCParticipation(
 
   // Nothing leaves this device while it may already have been dropped from
   // the session: the member would show as away while still being heard
-  localMembership.state$
+  const joined$ = localMembership.state$.pipe(
+    map((state) => state.kind === "joined"),
+    distinctUntilChanged(),
+  );
+  combineLatest([joined$, interrupted$])
     .pipe(
-      map((membership) => membership.kind === "joined"),
+      map(([joined, interrupted]) => joined && !interrupted),
       distinctUntilChanged(),
       scope.bind(),
     )
     .subscribe((publish) => backend.local.setPublishing(publish));
+
+  let advertisedInterruption = false;
+  combineLatest([
+    ownMember$,
+    joined$,
+    interruption$.pipe(
+      map(({ kind }) => kind),
+      distinctUntilChanged(),
+    ),
+  ])
+    .pipe(scope.bind())
+    .subscribe(([member, joined, kind]) => {
+      if (
+        !joined ||
+        !member ||
+        (jsSdkSession.localLegacyJoinId !== undefined &&
+          member.legacyJoinId !== jsSdkSession.localLegacyJoinId)
+      )
+        return;
+      const metadata = {
+        ...options.applicationData,
+        ...member.applicationData$.value,
+      };
+      if (
+        kind === "normal" &&
+        !advertisedInterruption &&
+        !(interruptionField in metadata)
+      )
+        return;
+      delete metadata.type;
+      delete metadata["m.call.intent"];
+      if (kind === "normal") delete metadata[interruptionField];
+      else metadata[interruptionField] = kind;
+      advertisedInterruption = kind !== "normal";
+      void jsSdkSession
+        .updateApplicationData(metadata)
+        .catch((error: unknown) => {
+          logger.warn(
+            "Could not update interruption status on the membership",
+            error,
+          );
+        });
+    });
 
   const state$ = scope.behavior<ParticipationState>(
     combineLatest([
@@ -297,6 +374,9 @@ export function createRTCParticipation(
     connections$: backend.connections$,
     participation: {
       slot,
+      interruption$,
+      setCaptureIntent: (request, enabled) =>
+        backend.local.setCaptureIntent?.(request, enabled),
       leave,
       state$,
       initialMicrophonePublication$:

@@ -21,6 +21,8 @@ import { type ResolvedTransport, type RTCMember } from "../api";
 import {
   type LocalAudioMediaTrack,
   type InitialMicrophonePublication,
+  type CallInterruption,
+  type CaptureRequest,
   type LocalMemberMedia,
   type LocalVideoMediaTrack,
   type MediaSource,
@@ -53,6 +55,7 @@ export interface MediaKey {
 }
 
 export interface MediaBackendContext {
+  interrupted$?: Behavior<boolean>;
   roomId: string;
   /** The slot the session is in, `application#id`; a token is issued for it. */
   slotId: string;
@@ -180,6 +183,8 @@ export interface LocalMediaBackend extends LocalMemberMedia {
    * while `false`, so the local preview stays live while nothing is heard.
    */
   setPublishing(publish: boolean): void;
+  readonly interruption$?: Behavior<CallInterruption>;
+  setCaptureIntent?(request: CaptureRequest, enabled: boolean): void;
   /** The first failure to publish, kept until the session ends. Not fatal. */
   readonly publishError$: Behavior<Error | null>;
   /**
