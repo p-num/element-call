@@ -55,7 +55,9 @@ import {
 describe("SDK call telemetry boundaries", () => {
   it("reports first decoded remote media by kind, keeps recovery, and leaves teardown unknown", () => {
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const scope = testScope();
     const audio = new BehaviorSubject<MediaStreamStats>(undefined);
     const video = new BehaviorSubject<MediaStreamStats>(undefined);
