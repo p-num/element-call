@@ -159,7 +159,9 @@ export class Publisher {
 
   public setCaptureAllowed(allowed: boolean): void {
     this.captureAdmission = allowed ? (this.captureAdmission ?? {}) : undefined;
-    this.room.localParticipant.setCaptureAllowed(allowed);
+    const participant = this.room.localParticipant;
+    if (typeof participant.setCaptureAllowed === "function")
+      participant.setCaptureAllowed(allowed);
   }
 
   public observeRecoveredCapture(

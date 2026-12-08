@@ -86,7 +86,10 @@ export interface RTCSlot {
 // Participation
 
 export interface RTCParticipationOptions {
-  /** Call-scoped native availability. Components without a native host leave this unset. */
+  /**
+   * Call-scoped native availability. Leave unset without native interruption support.
+   * The LiveKit backend rejects this option when its runtime lacks capture controls.
+   */
   interrupted$?: Behavior<boolean>;
   /**
    * Published at the join; `publish` on the participation adds to it from then

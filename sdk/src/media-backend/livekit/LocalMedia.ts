@@ -7,7 +7,7 @@ Please see LICENSE in the repository root for full details.
 
 import { observeParticipantEvents } from "@livekit/components-core";
 import {
-  type LocalParticipant,
+  LocalParticipant,
   type LocalTrackPublication,
   ParticipantEvent,
 } from "livekit-client";
@@ -91,11 +91,20 @@ export function createLivekitLocalMedia({
   connectionMap$,
   localTransport$,
   publish: initialRequests,
-  interrupted$ = constant(false),
+  interrupted$: interruption,
   audioOutputDeviceId$,
   encryptionSystem,
   logger: parentLogger,
 }: Props): LivekitLocalMedia {
+  if (
+    interruption !== undefined &&
+    (typeof LocalParticipant.prototype.setCaptureAllowed !== "function" ||
+      typeof LocalParticipant.prototype.recoverCapture !== "function")
+  )
+    throw new Error(
+      "This LiveKit runtime does not support call interruption; omit interrupted$ or use the capture-control runtime",
+    );
+  const interrupted$ = interruption ?? constant(false);
   const logger = parentLogger.getChild("[LocalMedia]");
 
   const connection$ = scope.behavior(
