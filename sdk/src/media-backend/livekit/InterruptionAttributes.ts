@@ -14,6 +14,7 @@ import {
   SignalRequestError,
 } from "livekit-client";
 import { type Logger } from "matrix-js-sdk/lib/logger";
+import { deepCompare } from "matrix-js-sdk/lib/utils";
 import {
   BehaviorSubject,
   combineLatest,
@@ -24,6 +25,7 @@ import {
   of,
   type Subscription,
   switchMap,
+  tap,
   timer,
 } from "rxjs";
 
@@ -139,17 +141,28 @@ export function followInterruptionAttributes({
       const state = (
         kind: "pending" | "acknowledged" | "unavailable",
       ): void => {
-        if (isCurrent() && desired$.value === snapshot)
-          delivery.next({
-            kind,
-            sequence: snapshot.sequence,
-            status: snapshot.kind,
-          });
+        if (!isCurrent() || desired$.value !== snapshot) return;
+        const next = {
+          kind,
+          sequence: snapshot.sequence,
+          status: snapshot.kind,
+        };
+        if (deepCompare(delivery.value, next)) return;
+        delivery.next(next);
+        logger.info("[PeerInterruption] Publication", {
+          ...next,
+          publisherSid: owner.sid,
+        });
       };
       if (!participant.permissions?.canUpdateMetadata) {
         delivery.next({ kind: "unsupported" });
         logger.warn(
           "Peer interruption status is unsupported by this participant's grant",
+          {
+            sequence: snapshot.sequence,
+            status: snapshot.kind,
+            publisherSid: owner.sid,
+          },
         );
         return;
       }
@@ -200,6 +213,7 @@ export function remoteInterruptionAttributes$(
   scope: ObservableScope,
   source$: Behavior<ParticipantSource>,
   member: Membership,
+  logger?: Logger,
 ): Behavior<CallInterruption | null> {
   return scope.behavior(
     source$.pipe(
@@ -231,10 +245,24 @@ export function remoteInterruptionAttributes$(
                   latest = snapshot;
               }
             }
-            return latest === null ? null : { kind: latest.kind };
+            return latest;
           }),
         );
       }),
+      distinctUntilChanged(deepCompare),
+      tap((snapshot) =>
+        logger?.info(
+          "[PeerInterruption] Received",
+          snapshot === null
+            ? { status: "unknown" }
+            : {
+                status: snapshot.kind,
+                sequence: snapshot.sequence,
+                publisherSid: snapshot.publisherSid,
+              },
+        ),
+      ),
+      map((snapshot) => (snapshot === null ? null : { kind: snapshot.kind })),
     ),
   );
 }

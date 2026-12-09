@@ -45,6 +45,7 @@ it("reads the current hold from a late joining participant snapshot", () => {
       }),
     },
   );
+  const diagnostics = { info: vi.fn() };
   const media = createLivekitMemberMedia(
     testScope(),
     constant({
@@ -55,8 +56,13 @@ it("reads the current hold from a late joining participant snapshot", () => {
     }),
     { kind: E2eeType.NONE },
     member,
+    diagnostics,
   );
   expect(media.interruption$?.value).toEqual({ kind: "interrupted" });
+  expect(diagnostics.info).toHaveBeenLastCalledWith(
+    "[PeerInterruption] Received",
+    { status: "interrupted", sequence: 1, publisherSid: "PA_current" },
+  );
 });
 
 it("keeps a clear in the late snapshot after an obsolete SDK request is applied", async () => {
@@ -263,6 +269,49 @@ it.each([
     member,
   );
   expect(media.interruption$.value).toBeNull();
+});
+
+it("logs each current publication phase with its SID and stops after teardown", async () => {
+  vi.useFakeTimers();
+  const info = vi.spyOn(logger, "info").mockImplementation(() => {});
+  const scene = publisher();
+  await tick();
+  scene.status.next({ kind: "interrupted" });
+  await tick();
+  const receipts = () =>
+    info.mock.calls
+      .filter(([name]) => name === "[PeerInterruption] Publication")
+      .map(([, data]) => data);
+  expect(receipts()).toEqual([
+    {
+      kind: "pending",
+      sequence: 1,
+      status: "normal",
+      publisherSid: "PA_current",
+    },
+    {
+      kind: "acknowledged",
+      sequence: 1,
+      status: "normal",
+      publisherSid: "PA_current",
+    },
+    {
+      kind: "pending",
+      sequence: 2,
+      status: "interrupted",
+      publisherSid: "PA_current",
+    },
+    {
+      kind: "acknowledged",
+      sequence: 2,
+      status: "interrupted",
+      publisherSid: "PA_current",
+    },
+  ]);
+  scene.scope.end();
+  scene.status.next({ kind: "normal" });
+  await tick();
+  expect(receipts()).toHaveLength(4);
 });
 
 function publisher({ sid = "PA_current", join = "join", allowed = true } = {}) {

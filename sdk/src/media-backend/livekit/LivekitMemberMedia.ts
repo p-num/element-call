@@ -26,6 +26,7 @@ import {
   combineLatest,
 } from "rxjs";
 
+import { type Logger } from "matrix-js-sdk/lib/logger";
 import { type ObservableScope } from "../../reactive/ObservableScope";
 import { generateItems } from "../../reactive/observable";
 import { E2eeType, type EncryptionSystem } from "../../encryption";
@@ -68,12 +69,13 @@ export function createLivekitMemberMedia(
   source$: Behavior<ParticipantSource>,
   encryptionSystem: EncryptionSystem,
   member?: Pick<RTCMember, "memberId" | "legacyJoinId">,
+  logger?: Logger,
 ): MemberMedia {
   return {
     interruption$:
       member === undefined
         ? undefined
-        : remoteInterruptionAttributes$(scope, source$, member),
+        : remoteInterruptionAttributes$(scope, source$, member, logger),
     tracks$: memberTracks$(
       scope,
       source$,

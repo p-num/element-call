@@ -279,6 +279,7 @@ export function createLivekitBackend(
       source$,
       encryptionSystem,
       member,
+      logger,
     );
   };
 

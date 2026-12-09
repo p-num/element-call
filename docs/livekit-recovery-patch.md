@@ -88,3 +88,12 @@ request reports unavailable and waits for another state or permission opportunit
 The peer can retain the previously reported hold until a clear is accepted. No
 network delivery deadline is guaranteed. Receivers need this attribute reader;
 older receivers continue to show their ordinary media state.
+
+Publication and reception transitions have bounded diagnostic receipts.
+`[PeerInterruption] Publication` records pending, acknowledged or unavailable,
+with status, revision and publisher SID. Unsupported grants have a separate
+warning with that correlation. `[PeerInterruption] Received` records the selected
+valid revision or unknown. Duplicate snapshots do not repeat these receipts, and
+closed owners cannot emit new publication phases. Logs do not include membership
+IDs, third-party apps or caller details. These diagnostic observations do not
+drive media or count a hold as a failed or ended call.
