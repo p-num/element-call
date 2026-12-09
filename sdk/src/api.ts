@@ -21,6 +21,7 @@ import { type Behavior } from "./reactive/Behavior";
 import {
   type LocalAudioMediaTrack,
   type CallInterruption,
+  type PeerInterruptionStatus,
   type CaptureRequest,
   type InitialMicrophonePublication,
   type LocalMemberMedia,
@@ -89,6 +90,7 @@ export interface RTCParticipationOptions {
   /**
    * Call-scoped native availability. Leave unset without native interruption support.
    * The LiveKit backend rejects this option when its runtime lacks capture controls.
+   * Peer notification also needs the SFU metadata grant; peerInterruptionStatus$ reports its outcome.
    */
   interrupted$?: Behavior<boolean>;
   /**
@@ -168,6 +170,8 @@ export type ParticipationState =
 export interface RTCParticipation {
   readonly slot: RTCSlot;
   readonly interruption$: Behavior<CallInterruption>;
+  /** Server acknowledgement of the peer hint, separate from local hold and remote observation. */
+  readonly peerInterruptionStatus$?: Behavior<PeerInterruptionStatus>;
   setCaptureIntent(request: CaptureRequest, enabled: boolean): void;
   /** Ends local media immediately and shares the bounded membership-departure result. */
   leave(): Promise<boolean>;

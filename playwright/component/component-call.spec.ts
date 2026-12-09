@@ -68,11 +68,12 @@ test("shows a held device to a late joining component without holding its siblin
 }) => {
   const { username, roomId } = await createUserAndRoom("heldcomponent");
   const panes = await startHarness(page, username, roomId);
-  await advertiseFirstMemberAsHeld(page);
+  const held = advertiseFirstMemberAsHeld(page);
   await panes.first().getByTestId("lobby_joinCall").click({ timeout: 60_000 });
   await expect(panes.first().getByTestId("videoTile")).toHaveCount(1, {
     timeout: 60_000,
   });
+  await held.published;
   await panes.nth(1).getByTestId("lobby_joinCall").click({ timeout: 60_000 });
   const receiver = panes.nth(1);
   await expect(receiver.getByText("Temporarily on hold").first()).toBeVisible({

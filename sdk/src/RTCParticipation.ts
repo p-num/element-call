@@ -18,6 +18,7 @@ import { type CallMembershipIdentityParts } from "matrix-js-sdk/lib/matrixrtc/En
 import { deepCompare } from "matrix-js-sdk/lib/utils";
 import { v4 as uuidv4 } from "uuid";
 import {
+  BehaviorSubject,
   combineLatest,
   distinctUntilChanged,
   filter,
@@ -69,7 +70,6 @@ import { participationState } from "./participationState";
 import {
   type CallInterruption,
   type InitialMicrophonePublication,
-  interruptionField,
 } from "./media-api";
 
 /** What the slot lends a participation. */
@@ -126,12 +126,18 @@ export function createRTCParticipation(
         : `${userId}:${deviceId}`,
   };
 
+  const peerMembership$ = new BehaviorSubject<Pick<
+    RTCMember,
+    "memberId" | "legacyJoinId"
+  > | null>(null);
+
   const backend = createBackend(scope, client, options, {
     roomId: room.roomId,
     slotId: jsSdkSession.slotId,
     ownMembershipIdentity,
     publish: options.publish,
     interrupted$: options.interrupted$,
+    ownMembership$: peerMembership$,
     encryptionSystem,
     mediaKeys$: mediaKeys$(jsSdkSession),
     timings,
@@ -176,20 +182,6 @@ export function createRTCParticipation(
         map((held) => ({ kind: held ? "interrupted" : "normal" })),
       ),
     );
-  const joinApplicationData = (): Record<string, unknown> | undefined => {
-    const status = interruption$.value.kind;
-    if (status === "normal") {
-      if (
-        !options.applicationData ||
-        !(interruptionField in options.applicationData)
-      )
-        return options.applicationData;
-      const metadata = { ...options.applicationData };
-      delete metadata[interruptionField];
-      return metadata;
-    }
-    return { ...options.applicationData, [interruptionField]: status };
-  };
 
   const localMembership = createLocalMembership$({
     scope,
@@ -212,7 +204,7 @@ export function createRTCParticipation(
           encryptMedia: encryptionSystem.kind !== E2eeType.NONE,
           matrixRTCMode,
           sendNotificationType: options.sendNotificationType,
-          applicationData: joinApplicationData(),
+          applicationData: options.applicationData,
           timings,
           delayedLeave,
         },
@@ -305,48 +297,11 @@ export function createRTCParticipation(
     )
     .subscribe((publish) => backend.local.setPublishing(publish));
 
-  let advertisedInterruption = false;
-  combineLatest([
-    ownMember$,
-    joined$,
-    interruption$.pipe(
-      map(({ kind }) => kind),
-      distinctUntilChanged(),
-    ),
-  ])
+  combineLatest([ownMember$, joined$])
     .pipe(scope.bind())
-    .subscribe(([member, joined, kind]) => {
-      if (
-        !joined ||
-        !member ||
-        (jsSdkSession.localLegacyJoinId !== undefined &&
-          member.legacyJoinId !== jsSdkSession.localLegacyJoinId)
-      )
-        return;
-      const metadata = {
-        ...options.applicationData,
-        ...member.applicationData$.value,
-      };
-      if (
-        kind === "normal" &&
-        !advertisedInterruption &&
-        !(interruptionField in metadata)
-      )
-        return;
-      delete metadata.type;
-      delete metadata["m.call.intent"];
-      if (kind === "normal") delete metadata[interruptionField];
-      else metadata[interruptionField] = kind;
-      advertisedInterruption = kind !== "normal";
-      void jsSdkSession
-        .updateApplicationData(metadata)
-        .catch((error: unknown) => {
-          logger.warn(
-            "Could not update interruption status on the membership",
-            error,
-          );
-        });
-    });
+    .subscribe(([member, joined]) =>
+      peerMembership$.next(joined ? member : null),
+    );
 
   const state$ = scope.behavior<ParticipationState>(
     combineLatest([
@@ -375,6 +330,7 @@ export function createRTCParticipation(
     participation: {
       slot,
       interruption$,
+      peerInterruptionStatus$: backend.peerInterruptionStatus$,
       setCaptureIntent: (request, enabled) =>
         backend.local.setCaptureIntent?.(request, enabled),
       leave,

@@ -45,3 +45,22 @@ already-issued sender acknowledgement to bind a disabled input.
 The bounds are one source and two operations. Both deliberate mutations must
 fail. It does not model browser packets or execute the SDK. The corresponding
 public-ESM tests exercise microphone, camera and the queued raw-unmute path.
+
+## Retained peer interruption status
+
+```sh
+spock test docs/models/peer-interruption-attributes.spock --workers 1 --max-distinct 100000 --json --no-cache
+```
+
+This separate finite contract covers two participant lifetimes, an obsolete hold,
+a clear, and cleanup captured before submission. Immutable attribute revisions
+retain the highest current state under either application order. The receiver
+accepts only its current membership and SFU participant SID. Both the mutable-key
+and missing-lifetime mutations must fail. A direct `spock check` of either
+mutation must reject it.
+
+The model does not execute the TypeScript or prove server delivery. Runtime tests
+use the installed LiveKit APIs with controlled signaling effects, stored initial
+snapshots, reconnects and failures. Server acknowledgement is separate from peer
+observation. Network failure can delay notice; absent or ineligible status is
+unknown. Hold publication does not write Matrix membership or delayed leaves.

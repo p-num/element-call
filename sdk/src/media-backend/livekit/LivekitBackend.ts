@@ -27,7 +27,7 @@ import { type ResolvedTransport, type RTCMember } from "../../api";
 import { type MediaQuality } from "../../config";
 import { MatrixRTCError } from "../../errors";
 import { type MemberMedia } from "../../media-api";
-import { type Behavior } from "../../reactive/Behavior";
+import { type Behavior, constant } from "../../reactive/Behavior";
 import {
   Epoch,
   type ObservableScope,
@@ -65,6 +65,7 @@ import {
   participantSourcesEqual,
 } from "./LivekitMemberMedia";
 import { createLivekitLocalMedia } from "./LocalMedia";
+import { followInterruptionAttributes } from "./InterruptionAttributes";
 
 export interface LivekitBackendOptions {
   /**
@@ -92,6 +93,7 @@ export function createLivekitBackend(
     roomId,
     slotId,
     ownMembershipIdentity,
+    ownMembership$,
     interrupted$,
     publish,
     encryptionSystem,
@@ -143,6 +145,17 @@ export function createLivekitBackend(
     encryptionSystem,
     logger,
   });
+
+  const peerInterruptionStatus$ =
+    interrupted$ === undefined
+      ? undefined
+      : followInterruptionAttributes({
+          scope,
+          connection$: localMedia_.connection$,
+          membership$: ownMembership$ ?? constant(null),
+          interruption$: localMedia_.interruption$,
+          logger,
+        });
 
   // Probed once: the answer cannot change within a session
   const homeserverSupportsDelegation = supportsDelegation(
@@ -261,7 +274,12 @@ export function createLivekitBackend(
           `${member.rtcBackendIdentity}: LiveKit participant missing on ${transportString}`,
         );
     });
-    return createLivekitMemberMedia(memberScope, source$, encryptionSystem);
+    return createLivekitMemberMedia(
+      memberScope,
+      source$,
+      encryptionSystem,
+      member,
+    );
   };
 
   const connections$ = scope.behavior<BackendConnection[]>(
@@ -282,6 +300,7 @@ export function createLivekitBackend(
 
   return {
     transportType: "livekit",
+    peerInterruptionStatus$,
     prepareLocalTransport,
     delegateDelayedLeave: delegateLeave,
     local: localMedia_,

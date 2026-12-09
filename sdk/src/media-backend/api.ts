@@ -22,6 +22,7 @@ import {
   type LocalAudioMediaTrack,
   type InitialMicrophonePublication,
   type CallInterruption,
+  type PeerInterruptionStatus,
   type CaptureRequest,
   type LocalMemberMedia,
   type LocalVideoMediaTrack,
@@ -55,6 +56,10 @@ export interface MediaKey {
 }
 
 export interface MediaBackendContext {
+  ownMembership$?: Behavior<Pick<
+    RTCMember,
+    "memberId" | "legacyJoinId"
+  > | null>;
   interrupted$?: Behavior<boolean>;
   roomId: string;
   /** The slot the session is in, `application#id`; a token is issued for it. */
@@ -117,6 +122,7 @@ export interface DataPacket {
 }
 
 export interface MediaBackend {
+  readonly peerInterruptionStatus$?: Behavior<PeerInterruptionStatus>;
   /** The membership transport type this backend serves: "livekit". */
   readonly transportType: string;
 

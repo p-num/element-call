@@ -42,9 +42,10 @@ async function setupTwoUserSpaCall(
     },
   );
 
-  if (opts.heldSender) await advertiseFirstMemberAsHeld(page);
+  const held = opts.heldSender ? advertiseFirstMemberAsHeld(page) : undefined;
   await SpaHelpers.createCall(page, "Androl", "HelloCall", true, "2_0");
 
+  await held?.published;
   const inviteLink = await SpaHelpers.getCallInviteLink(page);
 
   // Other
@@ -87,7 +88,7 @@ async function setupTwoUserSpaCall(
   return { guestPage };
 }
 
-test("shows a held sticky membership to a late joining standalone peer", async ({
+test("shows a retained participant hold to a late joining standalone peer", async ({
   browser,
   page,
   browserName,

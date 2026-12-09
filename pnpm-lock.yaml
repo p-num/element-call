@@ -20,7 +20,6 @@ overrides:
 
 patchedDependencies:
   livekit-client@2.23.0: 034d9f722b54a7625a5def882fe1a850ec59a5b45acfbc4c86fe8b8c3fba4fad
-  matrix-js-sdk@44.0.0-letro.2: dcd1753df2ca61fd797ff2a80894f45bb452ea2d72424e6c0205147f768fccc3
 
 importers:
 
@@ -196,7 +195,7 @@ importers:
         version: 1.9.2
       matrix-js-sdk:
         specifier: git+https://git.postnumber.com/letro/matrix-js-sdk.git#197ec5aa0d4caf61a6be286adea2f727d0dd3024
-        version: git+https://git.postnumber.com/letro/matrix-js-sdk.git#197ec5aa0d4caf61a6be286adea2f727d0dd3024(patch_hash=dcd1753df2ca61fd797ff2a80894f45bb452ea2d72424e6c0205147f768fccc3)
+        version: git+https://git.postnumber.com/letro/matrix-js-sdk.git#197ec5aa0d4caf61a6be286adea2f727d0dd3024
       matrix-widget-api:
         specifier: ^1.18.0
         version: 1.20.0
@@ -10472,7 +10471,7 @@ snapshots:
 
   matrix-events-sdk@0.0.1: {}
 
-  matrix-js-sdk@git+https://git.postnumber.com/letro/matrix-js-sdk.git#197ec5aa0d4caf61a6be286adea2f727d0dd3024(patch_hash=dcd1753df2ca61fd797ff2a80894f45bb452ea2d72424e6c0205147f768fccc3):
+  matrix-js-sdk@git+https://git.postnumber.com/letro/matrix-js-sdk.git#197ec5aa0d4caf61a6be286adea2f727d0dd3024:
     dependencies:
       '@babel/runtime': 8.0.0
       '@matrix-org/matrix-sdk-crypto-wasm': 18.9.0

@@ -66,16 +66,13 @@ export type CallInterruption =
       ready?: readonly CaptureSource[];
     };
 
-export const interruptionField = "io.letro.call.interruption";
-
-export function membershipInterruption(
-  data: Record<string, unknown>,
-): CallInterruption {
-  const kind = data[interruptionField];
-  return kind === "interrupted" || kind === "resuming" || kind === "unavailable"
-    ? { kind }
-    : { kind: "normal" };
-}
+export type PeerInterruptionStatus =
+  | { kind: "inactive" | "unsupported" }
+  | {
+      kind: "pending" | "acknowledged" | "unavailable";
+      sequence: number;
+      status: CallInterruption["kind"];
+    };
 
 /**
  * One thing to publish: a source, where to capture it from and how to encode
@@ -200,6 +197,8 @@ export type EncryptionError = "MissingKey" | "InvalidKey";
  * backend supplies exactly these two fields per member.
  */
 export interface MemberMedia {
+  /** Current session's advisory status, null when no valid snapshot is available. */
+  interruption$?: Behavior<CallInterruption | null>;
   /**
    * The member's tracks, in publication order, once it has shown up on its
    * transport; null until then ("waiting for media"). An entry stays the same

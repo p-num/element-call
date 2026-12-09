@@ -6,9 +6,9 @@ Please see LICENSE in the repository root for full details.
 */
 
 import {
+  constant,
   type Behavior,
   type CallInterruption,
-  membershipInterruption,
   generateItems,
   type LocalRTCMember,
   type ObservableScope,
@@ -88,17 +88,19 @@ type WrappedUserMediaInputs = Omit<
 
 export function remoteInterruption$(
   scope: ObservableScope,
-  member$: Behavior<Pick<RemoteRTCMember, "applicationData$">>,
+  member$: Behavior<Pick<RemoteRTCMember, "interruption$">>,
   disconnected$: Behavior<boolean>,
 ): Behavior<CallInterruption> {
   return scope.behavior(
     combineLatest(
       [
         disconnected$,
-        member$.pipe(switchMap((member) => member.applicationData$)),
+        member$.pipe(
+          switchMap((member) => member.interruption$ ?? constant(null)),
+        ),
       ],
-      (disconnected, data): CallInterruption =>
-        disconnected ? { kind: "normal" } : membershipInterruption(data),
+      (disconnected, status): CallInterruption =>
+        disconnected ? { kind: "normal" } : (status ?? { kind: "normal" }),
     ),
   );
 }

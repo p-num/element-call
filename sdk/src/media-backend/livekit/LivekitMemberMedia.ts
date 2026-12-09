@@ -30,6 +30,8 @@ import { type ObservableScope } from "../../reactive/ObservableScope";
 import { generateItems } from "../../reactive/observable";
 import { E2eeType, type EncryptionSystem } from "../../encryption";
 import { type Behavior } from "../../reactive/Behavior";
+import { type RTCMember } from "../../api";
+import { remoteInterruptionAttributes$ } from "./InterruptionAttributes";
 import {
   type EncryptionError,
   type LocalMemberMedia,
@@ -70,8 +72,13 @@ export function createLivekitMemberMedia(
   scope: ObservableScope,
   source$: Behavior<ParticipantSource>,
   encryptionSystem: EncryptionSystem,
+  member?: Pick<RTCMember, "memberId" | "legacyJoinId">,
 ): MemberMedia {
   return {
+    interruption$:
+      member === undefined
+        ? undefined
+        : remoteInterruptionAttributes$(scope, source$, member),
     tracks$: memberTracks$(
       scope,
       source$,
