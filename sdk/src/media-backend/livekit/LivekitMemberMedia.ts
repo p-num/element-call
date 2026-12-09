@@ -26,10 +26,13 @@ import {
   combineLatest,
 } from "rxjs";
 
+import { type Logger } from "matrix-js-sdk/lib/logger";
 import { type ObservableScope } from "../../reactive/ObservableScope";
 import { generateItems } from "../../reactive/observable";
 import { E2eeType, type EncryptionSystem } from "../../encryption";
 import { type Behavior } from "../../reactive/Behavior";
+import { type RTCMember } from "../../api";
+import { remoteInterruptionAttributes$ } from "./InterruptionAttributes";
 import {
   type EncryptionError,
   type LocalMemberMedia,
@@ -40,13 +43,8 @@ import {
   createLivekitMediaTrack,
   createLocalLivekitMediaTrack,
 } from "./LivekitMediaTrack";
+import { type ParticipantSource } from "./ParticipantSource";
 import { shallowEquals as arrayShallowEquals } from "../../utils/array";
-
-/** Where a member's media comes from: its participant on a room, null while it has none. */
-export type ParticipantSource<P extends Participant = Participant> = {
-  participants: P[];
-  room: LivekitRoom;
-} | null;
 
 export function participantSourcesEqual<P extends Participant = Participant>(
   a: ParticipantSource<P>,
@@ -70,8 +68,14 @@ export function createLivekitMemberMedia(
   scope: ObservableScope,
   source$: Behavior<ParticipantSource>,
   encryptionSystem: EncryptionSystem,
+  member?: Pick<RTCMember, "memberId" | "legacyJoinId">,
+  logger?: Logger,
 ): MemberMedia {
   return {
+    interruption$:
+      member === undefined
+        ? undefined
+        : remoteInterruptionAttributes$(scope, source$, member, logger),
     tracks$: memberTracks$(
       scope,
       source$,

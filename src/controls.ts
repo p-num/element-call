@@ -5,12 +5,55 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
-import { Subject } from "rxjs";
+import { BehaviorSubject, Subject } from "rxjs";
+import type { Behavior } from "./state/Behavior";
 import { logger } from "matrix-js-sdk/lib/logger";
 import { setSentryReportingEnabled } from "./analytics/SentryReporting.ts";
 import { PosthogAnalytics } from "./analytics/PosthogAnalytics";
 
+export interface CallInterruptionSnapshot {
+  sequence: number;
+  interrupted: boolean;
+}
+
+export interface NativeCallInterruption {
+  interrupted$: Behavior<boolean>;
+  end(): void;
+}
+
+/** One native host owns one WebView. A retained setter cannot target its successor. */
+export function bindCallInterruption(): NativeCallInterruption {
+  const interrupted$ = new BehaviorSubject(false);
+  let sequence = 0;
+  const set = (snapshot: CallInterruptionSnapshot): void => {
+    if (
+      window.controls.setCallInterruption !== set ||
+      !Number.isSafeInteger(snapshot?.sequence) ||
+      snapshot.sequence <= sequence ||
+      typeof snapshot.interrupted !== "boolean"
+    )
+      return;
+    sequence = snapshot.sequence;
+    logger.info(
+      "[CallInterruption] Native availability",
+      sequence,
+      snapshot.interrupted,
+    );
+    interrupted$.next(snapshot.interrupted);
+  };
+  window.controls.setCallInterruption = set;
+  return {
+    interrupted$,
+    end() {
+      if (window.controls.setCallInterruption === set)
+        window.controls.setCallInterruption = () => {};
+      interrupted$.complete();
+    },
+  };
+}
+
 export interface Controls {
+  setCallInterruption(snapshot: CallInterruptionSnapshot): void;
   setUsageAnalyticsEnabled(enabled: boolean): void;
   setSentryReportingEnabled(errors: boolean, performance: boolean): void;
   canEnterPip(): boolean;
@@ -145,6 +188,7 @@ export function deferHostReportingUntilReady(): (
 }
 
 window.controls = {
+  setCallInterruption: () => {},
   setUsageAnalyticsEnabled: (enabled) => {
     if (hostReporting === "denied") return;
     if (hostReporting) {

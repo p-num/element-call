@@ -18,6 +18,7 @@ import { type CallMembershipIdentityParts } from "matrix-js-sdk/lib/matrixrtc/En
 import { deepCompare } from "matrix-js-sdk/lib/utils";
 import { v4 as uuidv4 } from "uuid";
 import {
+  BehaviorSubject,
   combineLatest,
   distinctUntilChanged,
   filter,
@@ -66,7 +67,10 @@ import {
 import { createKeyRotationSuppressed$ } from "./matrixrtc/JsRtcSessionBehaviors";
 import { type TransportRegistry } from "./matrixrtc/Transports";
 import { participationState } from "./participationState";
-import { type InitialMicrophonePublication } from "./media-api";
+import {
+  type CallInterruption,
+  type InitialMicrophonePublication,
+} from "./media-api";
 
 /** What the slot lends a participation. */
 export interface ParticipationDeps {
@@ -122,11 +126,18 @@ export function createRTCParticipation(
         : `${userId}:${deviceId}`,
   };
 
+  const peerMembership$ = new BehaviorSubject<Pick<
+    RTCMember,
+    "memberId" | "legacyJoinId"
+  > | null>(null);
+
   const backend = createBackend(scope, client, options, {
     roomId: room.roomId,
     slotId: jsSdkSession.slotId,
     ownMembershipIdentity,
     publish: options.publish,
+    interrupted$: options.interrupted$,
+    ownMembership$: peerMembership$,
     encryptionSystem,
     mediaKeys$: mediaKeys$(jsSdkSession),
     timings,
@@ -162,6 +173,15 @@ export function createRTCParticipation(
       ...(await backend.prepareLocalTransport(transport)),
     })),
   );
+
+  const interrupted$ = options.interrupted$ ?? constant(false);
+  const interruption$ =
+    backend.local.interruption$ ??
+    scope.behavior<CallInterruption>(
+      interrupted$.pipe(
+        map((held) => ({ kind: held ? "interrupted" : "normal" })),
+      ),
+    );
 
   const localMembership = createLocalMembership$({
     scope,
@@ -234,7 +254,9 @@ export function createRTCParticipation(
           members.find(
             (member) =>
               member.local &&
-              member.memberId === ownMembershipIdentity.memberId,
+              member.memberId === ownMembershipIdentity.memberId &&
+              (jsSdkSession.localLegacyJoinId === undefined ||
+                member.legacyJoinId === jsSdkSession.localLegacyJoinId),
           ) ?? null,
       ),
     ),
@@ -263,13 +285,23 @@ export function createRTCParticipation(
 
   // Nothing leaves this device while it may already have been dropped from
   // the session: the member would show as away while still being heard
-  localMembership.state$
+  const joined$ = localMembership.state$.pipe(
+    map((state) => state.kind === "joined"),
+    distinctUntilChanged(),
+  );
+  combineLatest([joined$, interrupted$])
     .pipe(
-      map((membership) => membership.kind === "joined"),
+      map(([joined, interrupted]) => joined && !interrupted),
       distinctUntilChanged(),
       scope.bind(),
     )
     .subscribe((publish) => backend.local.setPublishing(publish));
+
+  combineLatest([ownMember$, joined$])
+    .pipe(scope.bind())
+    .subscribe(([member, joined]) =>
+      peerMembership$.next(joined ? member : null),
+    );
 
   const state$ = scope.behavior<ParticipationState>(
     combineLatest([
@@ -297,6 +329,10 @@ export function createRTCParticipation(
     connections$: backend.connections$,
     participation: {
       slot,
+      interruption$,
+      peerInterruptionStatus$: backend.peerInterruptionStatus$,
+      setCaptureIntent: (request, enabled) =>
+        backend.local.setCaptureIntent?.(request, enabled),
       leave,
       state$,
       initialMicrophonePublication$:

@@ -97,6 +97,7 @@ import { Config } from "../config/Config";
 import { createSentCallNotification$ } from "../state/CallViewModel/CallNotificationLifecycle.ts";
 import { ReactionsReader } from "../reactions/ReactionsReader";
 import { MemberAudioRenderer } from "../tracks/MemberAudioRenderer.tsx";
+import { interruptionLabel } from "../tile/MediaView";
 import { muteAllAudio$ } from "../state/MuteAllAudioModel.ts";
 import { useMediaDevices } from "../MediaDevicesContext.ts";
 import { EarpieceOverlay } from "./EarpieceOverlay.tsx";
@@ -187,6 +188,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       try {
         return slot.join({
           ...rtcParticipationOptions(urlParams),
+          interrupted$: hostBridge.interrupted$,
           publish: initialPublishRequests(
             props.muteStates,
             mediaDevices,
@@ -365,6 +367,8 @@ export const InCallView: FC<InCallViewProps> = ({
   const { showControls, header: headerStyle } = useUrlParams();
 
   const muteAllAudio = useBehavior(muteAllAudio$);
+  const interruption = useBehavior(vm.interruption$);
+  const playbackMuted = muteAllAudio || interruption.kind === "interrupted";
   const toggleAudio = useBehavior(muteStates.audio.toggle$);
   const toggleVideo = useBehavior(muteStates.video.toggle$);
   const setAudioEnabled = useBehavior(muteStates.audio.setEnabled$);
@@ -751,13 +755,18 @@ export const InCallView: FC<InCallViewProps> = ({
       onPointerOut={onPointerOut}
     >
       {header}
-      <MemberAudioRenderer members={remoteMembers} muted={muteAllAudio} />
+      <MemberAudioRenderer members={remoteMembers} muted={playbackMuted} />
       {renderContent()}
       <CallEventAudioRenderer vm={vm} muted={muteAllAudio} />
       <ReactionsAudioRenderer vm={vm} muted={muteAllAudio} />
       <RingingAudioRenderer vm={ringingVm} muted={muteAllAudio} />
       {reconnectingToast}
       {screenShareToast}
+      {!reconnecting && interruption.kind !== "normal" && (
+        <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
+          {interruptionLabel(t, interruption)}
+        </Toast>
+      )}
       {earpieceOverlay}
       <ReactionsOverlay vm={vm} />
       {footer}

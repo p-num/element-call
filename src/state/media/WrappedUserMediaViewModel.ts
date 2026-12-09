@@ -6,14 +6,16 @@ Please see LICENSE in the repository root for full details.
 */
 
 import {
+  constant,
   type Behavior,
+  type CallInterruption,
   generateItems,
   type LocalRTCMember,
   type ObservableScope,
   type RemoteRTCMember,
   trackBySource$,
 } from "@element-hq/matrixrtc-sdk";
-import { combineLatest, distinctUntilChanged, map, of } from "rxjs";
+import { combineLatest, distinctUntilChanged, map, of, switchMap } from "rxjs";
 
 import { observeSpeaker$ } from "./observeSpeaker.ts";
 import { type UserMediaViewModel } from "./UserMediaViewModel.ts";
@@ -83,6 +85,25 @@ type WrappedUserMediaInputs = Omit<
   LocalUserMediaInputs & RemoteUserMediaInputs,
   "member"
 > & { member: LocalRTCMember | RemoteRTCMember };
+
+export function remoteInterruption$(
+  scope: ObservableScope,
+  member$: Behavior<Pick<RemoteRTCMember, "interruption$">>,
+  disconnected$: Behavior<boolean>,
+): Behavior<CallInterruption> {
+  return scope.behavior(
+    combineLatest(
+      [
+        disconnected$,
+        member$.pipe(
+          switchMap((member) => member.interruption$ ?? constant(null)),
+        ),
+      ],
+      (disconnected, status): CallInterruption =>
+        disconnected ? { kind: "normal" } : (status ?? { kind: "normal" }),
+    ),
+  );
+}
 
 export function createWrappedUserMedia(
   scope: ObservableScope,

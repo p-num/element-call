@@ -8,12 +8,15 @@ Please see LICENSE in the repository root for full details.
 import {
   type LocalTrackPublication,
   ParticipantEvent,
+  TrackEvent,
   type Room as LivekitRoom,
   type Track,
 } from "livekit-client";
 import { type Logger } from "matrix-js-sdk/lib/logger";
 
 import {
+  type CaptureRequest,
+  type CaptureSource,
   type InitialMicrophonePublication,
   type MediaSource,
   type PublishRequest,
@@ -32,6 +35,7 @@ import {
 export interface DesiredPublication {
   request: PublishRequest;
   enabled: boolean;
+  followsIntent?: boolean;
 }
 
 export type DesiredMedia = Map<MediaSource, DesiredPublication>;
@@ -50,7 +54,7 @@ export class Publisher {
   /** Whether the initial requests have been published; `publish` is immediate from then on. */
   public started = false;
   private readonly room: LivekitRoom;
-  private destroyed = false;
+  private captureAdmission: object | undefined = {};
 
   public constructor(
     room: LivekitRoom,
@@ -72,7 +76,7 @@ export class Publisher {
   }
 
   public async destroy(): Promise<void> {
-    this.destroyed = true;
+    this.setCaptureAllowed(false);
     this.room.localParticipant.off(
       ParticipantEvent.LocalTrackPublished,
       this.onLocalTrackPublished,
@@ -86,11 +90,15 @@ export class Publisher {
   }
 
   /** Publishes what the host asked for, less what it has muted since. Safe to call more than once. */
-  public start(): void {
+  public start(recovering = false): void {
     if (this.started) return;
     this.started = true;
+    const admission = this.captureAdmission;
     const requests = [...this.desired.values()]
-      .filter(({ enabled }) => enabled)
+      .filter(
+        ({ enabled, request }) =>
+          enabled && (!recovering || request.source === "screenShare"),
+      )
       .map(({ request }) => request);
     const sources = new Set(requests.map((request) => request.source));
     // Microphone and camera in one call so that the browser asks for
@@ -99,21 +107,24 @@ export class Publisher {
     // connection; LocalTrackPublished is what tells us a track exists.
     if (sources.has("microphone") && sources.has("camera"))
       void this.room.localParticipant.enableCameraAndMicrophone().then(
-        () =>
-          this.recordMicrophonePublication(
-            this.room.localParticipant.getTrackPublication(
-              livekitSources.microphone,
-            ),
-          ),
+        () => {
+          if (admission && this.captureAdmission === admission)
+            this.recordMicrophonePublication(
+              this.room.localParticipant.getTrackPublication(
+                livekitSources.microphone,
+              ),
+            );
+        },
         async (error: unknown) => {
+          if (!admission || this.captureAdmission !== admission) return;
           this.logger.error(
             "Failed to publish the camera and microphone",
             error,
           );
           // A camera refusal must not turn an available microphone into a failed join.
           const microphone = this.desired.get("microphone");
-          if (!this.destroyed && microphone?.enabled)
-            await this.publishInitial(microphone.request);
+          if (microphone?.enabled)
+            await this.publishInitial(microphone.request, admission);
         },
       );
     for (const request of requests)
@@ -121,15 +132,160 @@ export class Publisher {
         request.source === "screenShare" ||
         !(sources.has("microphone") && sources.has("camera"))
       )
-        void this.publishInitial(request);
+        void this.publishInitial(request, admission);
   }
 
-  private async publishInitial(request: PublishRequest): Promise<void> {
+  public logRecovery(
+    source: CaptureSource,
+    outcome: "checking" | "ready" | "failed" | "timeout" | "cancelled",
+    error?: unknown,
+  ): void {
+    const publication = this.room.localParticipant.getTrackPublication(
+      livekitSources[source],
+    );
+    const track = publication?.track;
+    this.logger.info("Capture recovery", {
+      source,
+      outcome,
+      publication: publication?.trackSid,
+      track: track?.mediaStreamTrack?.id,
+      readyState: track?.mediaStreamTrack?.readyState,
+      browserMuted: track?.mediaStreamTrack?.muted,
+      upstreamPaused: track?.isUpstreamPaused,
+      sender: track?.sender?.track?.id,
+      error: error instanceof Error ? error.name : undefined,
+    });
+  }
+
+  public setCaptureAllowed(allowed: boolean): void {
+    this.captureAdmission = allowed ? (this.captureAdmission ?? {}) : undefined;
+    const participant = this.room.localParticipant;
+    if (typeof participant.setCaptureAllowed === "function")
+      participant.setCaptureAllowed(allowed);
+  }
+
+  public observeRecoveredCapture(
+    source: CaptureSource,
+    onReady: () => void,
+  ): () => void {
+    const participant = this.room.localParticipant;
+    const publication = participant.getTrackPublication(livekitSources[source]);
+    const track = publication?.track;
+    if (!track) return () => {};
+    const check = (): void => {
+      const output = track.mediaStreamTrack;
+      const raw = track.mediaStream?.getTracks()[0] ?? output;
+      if (
+        this.shouldPublish &&
+        this.captureAdmission &&
+        participant.getTrackPublication(livekitSources[source]) ===
+          publication &&
+        publication.track === track &&
+        !track.isStopped &&
+        !track.isMuted &&
+        !track.isUpstreamPaused &&
+        output?.readyState === "live" &&
+        output.enabled &&
+        !output.muted &&
+        raw?.readyState === "live" &&
+        raw.enabled &&
+        !raw.muted &&
+        track.sender?.track === output &&
+        track.sender.transport?.state !== "closed"
+      )
+        onReady();
+    };
+    track.on(TrackEvent.Restarted, check);
+    track.on(TrackEvent.UpstreamResumed, check);
+    queueMicrotask(check);
+    return () => {
+      track.off(TrackEvent.Restarted, check);
+      track.off(TrackEvent.UpstreamResumed, check);
+    };
+  }
+
+  public async recoverCapture(
+    request: CaptureRequest,
+    signal: AbortSignal,
+    confirmInitialMicrophone = false,
+  ): Promise<void> {
+    const participant = this.room.localParticipant;
+    const source = livekitSources[request.source];
+    let publication = participant.getTrackPublication(source);
+    if (
+      !publication?.track ||
+      publication.isMuted ||
+      confirmInitialMicrophone
+    ) {
+      const revokeStartup = (): void => {
+        void this.setEnabled(request.source, false);
+      };
+      signal.addEventListener("abort", revokeStartup, { once: true });
+      try {
+        signal.throwIfAborted();
+        publication = await this.publish(request);
+        signal.throwIfAborted();
+        if (
+          !publication?.track ||
+          publication !== participant.getTrackPublication(source)
+        )
+          throw new Error("Requested capture has no current publication");
+      } finally {
+        signal.removeEventListener("abort", revokeStartup);
+      }
+    }
+    const current = publication;
+    const track = current.track!;
+    const muteUnsettledSender = (): void => {
+      if (
+        this.captureAdmission &&
+        participant.getTrackPublication(source) === current &&
+        current.track === track
+      )
+        void current
+          .mute()
+          .catch((error: unknown) =>
+            this.logger.warn("Could not mute interrupted sender", error),
+          );
+    };
+    signal.throwIfAborted();
+    signal.addEventListener("abort", muteUnsettledSender, { once: true });
+    try {
+      await track.resumeUpstream();
+    } finally {
+      signal.removeEventListener("abort", muteUnsettledSender);
+    }
+    signal.throwIfAborted();
+    await participant.recoverCapture(source, signal);
+    signal.throwIfAborted();
+    if (
+      participant.getTrackPublication(source) !== current ||
+      current.track !== track ||
+      current.isMuted
+    )
+      throw new Error("Recovered capture has no current enabled publication");
+    if (request.source === "microphone")
+      this.recordMicrophonePublication(current);
+  }
+
+  private async publishInitial(
+    request: PublishRequest,
+    admission: object | undefined,
+  ): Promise<void> {
     try {
       const publication = await this.publish(request);
-      if (request.source === "microphone")
+      if (
+        request.source === "microphone" &&
+        admission &&
+        this.captureAdmission === admission
+      )
         this.recordMicrophonePublication(publication);
     } catch (error) {
+      if (
+        request.source !== "screenShare" &&
+        (!admission || this.captureAdmission !== admission)
+      )
+        return;
       this.logger.error(`Failed to publish the ${request.source}`, error);
       if (request.source === "microphone")
         this.onInitialMicrophonePublication?.({
@@ -226,13 +382,23 @@ export class Publisher {
     }
   }
 
-  public async startPublishing(): Promise<void> {
+  public async startPublishing(recovering = false): Promise<void> {
     if (this.shouldPublish) return;
     this.shouldPublish = true;
     // Enabling a track does not resume an upstream that was paused while it
     // was already enabled, so it is done explicitly
-    for (const { track } of this.publications())
-      if (track?.isUpstreamPaused) await track.resumeUpstream();
+    await Promise.all(
+      this.publications().map(async ({ track, source }) => {
+        const media = mediaSources[source];
+        if (
+          recovering &&
+          (media === "microphone" || media === "camera") &&
+          this.desired.get(media)?.enabled
+        )
+          return;
+        if (track?.isUpstreamPaused) await track.resumeUpstream();
+      }),
+    );
   }
 
   public async stopPublishing(): Promise<void> {
@@ -253,7 +419,11 @@ export class Publisher {
   }
 
   private async pauseUpstreams(): Promise<void> {
-    for (const { track } of this.publications()) await track?.pauseUpstream();
+    await Promise.all(
+      this.publications().map(async ({ track }) => {
+        if (track) await track.pauseUpstream();
+      }),
+    );
   }
 
   private publications(): LocalTrackPublication[] {

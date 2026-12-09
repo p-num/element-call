@@ -160,6 +160,18 @@ export class CallTelemetry {
     });
   }
 
+  public captureRecoveryFailed(source: "microphone" | "camera"): void {
+    if (!this.isCurrent() || this.terminal || this.ending) return;
+    const joining = this.connectedAt === undefined;
+    this.options.reportFailure?.({
+      ...this.common,
+      eventName: "CallFailure",
+      cause: `${source}RecoveryFailed`,
+      phase: joining ? "joining" : "inCall",
+      ...(joining && { stage: "media", step: "mediaConnection" }),
+    });
+  }
+
   public fail(failure: Failure): void {
     if (!this.isCurrent() || this.terminal || this.ending) return;
     this.ending = true;
