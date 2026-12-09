@@ -352,6 +352,8 @@ function fakeLocalTrack(source: Track.Source): LocalTrack {
       return state.isUpstreamPaused;
     },
     stop: vi.fn(),
+    revokeCapture: vi.fn(),
+    setCaptureAllowed: vi.fn(),
     mute: vi.fn(async () => {
       state.isMuted = true;
       return Promise.resolve(track);

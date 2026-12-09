@@ -7,7 +7,7 @@ Please see LICENSE in the repository root for full details.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { deferHostReportingUntilReady } from "./controls";
+import { bindCallInterruption, deferHostReportingUntilReady } from "./controls";
 import { PosthogAnalytics } from "./analytics/PosthogAnalytics";
 import {
   sentryErrorsEnabled,
@@ -16,6 +16,29 @@ import {
 } from "./analytics/SentryReporting";
 import { optInAnalytics } from "./settings/settings";
 import { CallTelemetry } from "./analytics/CallTelemetry";
+
+describe("native interruption snapshots", () => {
+  it("replays the latest valid order and revokes an old WebView binding", () => {
+    const first = bindCallInterruption();
+    const old = window.controls.setCallInterruption;
+    old({ sequence: 2, interrupted: true });
+    old({ sequence: 1, interrupted: false });
+    old({ sequence: 2, interrupted: false });
+    old({ sequence: NaN, interrupted: false });
+    expect(first.interrupted$.value).toBe(true);
+    const received = vi.fn();
+    first.interrupted$.subscribe(received);
+    expect(received).toHaveBeenLastCalledWith(true);
+
+    const next = bindCallInterruption();
+    first.end();
+    old({ sequence: 9, interrupted: true });
+    expect(next.interrupted$.value).toBe(false);
+    window.controls.setCallInterruption({ sequence: 1, interrupted: true });
+    expect(next.interrupted$.value).toBe(true);
+    next.end();
+  });
+});
 
 describe("native host reporting controls", () => {
   afterEach(() => {

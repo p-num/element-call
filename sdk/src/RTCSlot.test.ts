@@ -6,6 +6,7 @@ Please see LICENSE in the repository root for full details.
 */
 
 import { describe, expect, it } from "vitest";
+import { BehaviorSubject } from "rxjs";
 import { type MatrixClient, type Room } from "matrix-js-sdk";
 import { EventType } from "matrix-js-sdk/lib/@types/event";
 import { type MatrixEvent } from "matrix-js-sdk/lib/models/event";
@@ -18,7 +19,12 @@ import { createRTCSlot } from "./RTCSlot";
 import { type RTCSlotOptions } from "./api";
 import { MatrixRTCMode } from "./config";
 import { E2eeType } from "./encryption";
-import { mockEmitter, MockRTCSession, testScope } from "./utils/test";
+import {
+  mockEmitter,
+  mockRtcMembership,
+  MockRTCSession,
+  testScope,
+} from "./utils/test";
 
 const options: RTCSlotOptions = {
   matrixRTCMode: MatrixRTCMode.Compatibility,
@@ -45,6 +51,34 @@ function setup(): {
 }
 
 describe("createRTCSlot", () => {
+  it("isolates hold metadata across validated legacy joins of the same device without an intervening leave", () => {
+    const { client, room, session } = setup();
+    const firstData = {
+      "io.letro.call.join_id": "a".repeat(32),
+      "io.letro.call.interruption": "interrupted",
+    };
+    const first = mockRtcMembership("@bob:example.org", "BOB", {
+      membership: firstData,
+    });
+    const memberships = new BehaviorSubject([first]);
+    session.withMemberships(memberships);
+    const slot = createRTCSlot(testScope(), client, room, options);
+    const old = slot.members$.value[0];
+    const next = mockRtcMembership("@bob:example.org", "BOB", {
+      membership: { "io.letro.call.join_id": "b".repeat(32) },
+    });
+    expect(first.memberId).toBe(next.memberId);
+    memberships.next([next]);
+    expect(
+      slot.members$.value[0].applicationData$.value[
+        "io.letro.call.interruption"
+      ],
+    ).toBeUndefined();
+    expect(old.applicationData$.value["io.letro.call.interruption"]).toBe(
+      "interrupted",
+    );
+  });
+
   describe("status$", () => {
     it("is undefined while the room has no slot event", () => {
       const { client, room } = setup();

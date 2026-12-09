@@ -31,12 +31,13 @@ export interface MemberContext {
 /** Everything that tells one membership from another, for keying items. */
 export function membershipKeys(
   membership: CallMembership,
-): [string, string, string, string] {
+): [string, string, string, string, string | undefined] {
   return [
     membership.userId,
     membership.deviceId,
     membership.memberId,
     membership.rtcBackendIdentity,
+    membership.legacyJoinId,
   ];
 }
 
@@ -57,6 +58,7 @@ export function createRTCMember(
     userId,
     deviceId,
     memberId,
+    legacyJoinId: membership$.value.legacyJoinId,
     displayName$: scope.behavior(
       metadata
         .createDisplayNameBehavior$(scope, userId)

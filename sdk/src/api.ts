@@ -20,6 +20,9 @@ import { type Observable } from "rxjs";
 import { type Behavior } from "./reactive/Behavior";
 import {
   type LocalAudioMediaTrack,
+  type CallInterruption,
+  type PeerInterruptionStatus,
+  type CaptureRequest,
   type InitialMicrophonePublication,
   type LocalMemberMedia,
   type LocalVideoMediaTrack,
@@ -84,6 +87,12 @@ export interface RTCSlot {
 // Participation
 
 export interface RTCParticipationOptions {
+  /**
+   * Call-scoped native availability. Leave unset without native interruption support.
+   * The LiveKit backend rejects this option when its runtime lacks capture controls.
+   * Peer notification also needs the SFU metadata grant; peerInterruptionStatus$ reports its outcome.
+   */
+  interrupted$?: Behavior<boolean>;
   /**
    * Published at the join; `publish` on the participation adds to it from then
    * on. Kept as an option, rather than only the method, because the LiveKit
@@ -160,6 +169,10 @@ export type ParticipationState =
 /** The span between our `join()` of a slot and our `leave()`. */
 export interface RTCParticipation {
   readonly slot: RTCSlot;
+  readonly interruption$: Behavior<CallInterruption>;
+  /** Server acknowledgement of the peer hint, separate from local hold and remote observation. */
+  readonly peerInterruptionStatus$?: Behavior<PeerInterruptionStatus>;
+  setCaptureIntent(request: CaptureRequest, enabled: boolean): void;
   /** Ends local media immediately and shares the bounded membership-departure result. */
   leave(): Promise<boolean>;
   state$: Behavior<ParticipationState>;
@@ -284,6 +297,7 @@ export interface RTCMember {
   deviceId: string;
   /** The membership's own id; what the Matrix 2.0 identity is derived from. */
   memberId: string;
+  legacyJoinId?: string;
   /** Which transport this member is on; undefined when the membership has none. */
   transport$: Behavior<TransportMetadata | undefined>;
   /** What the member's application says about itself, e.g. `m.call.intent`. */

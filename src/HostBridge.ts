@@ -6,6 +6,7 @@ Please see LICENSE in the repository root for full details.
 */
 
 import { createContext, use } from "react";
+import type { NativeCallInterruption } from "./controls";
 import { fromEvent, map, NEVER, type Observable } from "rxjs";
 import {
   type IWidgetApiRequest,
@@ -67,6 +68,7 @@ export interface HostRequest<Data, Reply = void> {
  * The Matrix client it talks to is supplied separately, at startup.
  */
 export interface HostBridge {
+  readonly interrupted$?: NativeCallInterruption["interrupted$"];
   // What Element Call tells the host.
 
   /**
@@ -167,7 +169,10 @@ export const nullHostBridge: HostBridge = {
 };
 
 /** Bridges to a host that Element Call is a widget of. */
-export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
+export function createWidgetHostBridge(
+  widget: WidgetHelpers,
+  interruption?: NativeCallInterruption,
+): HostBridge {
   const requests = <Data, Reply>(
     action: string,
   ): Observable<HostRequest<Data, Reply>> =>
@@ -196,6 +201,7 @@ export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
   let connectionSequence = 0;
   let telemetrySequence = 0;
   return {
+    interrupted$: interruption?.interrupted$,
     setAlwaysOnScreen: async (alwaysOnScreen) => {
       await widget.api.setAlwaysOnScreen(alwaysOnScreen);
     },
@@ -232,6 +238,7 @@ export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
     notifyDeviceMute: async (state) =>
       send(ElementWidgetActions.DeviceMute, state),
     close: async () => {
+      interruption?.end();
       try {
         await send(ElementWidgetActions.Close);
       } finally {
