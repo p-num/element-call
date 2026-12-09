@@ -36,6 +36,25 @@ describe("MediaView", () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
+  it.each([
+    ["interrupted", "Temporarily on hold"],
+    ["resuming", "Resuming call…"],
+    ["unavailable", "Media interrupted"],
+  ] as const)(
+    "shows the %s status on the participant's tile",
+    (kind, label) => {
+      const { rerender } = render(
+        <MediaView {...baseProps} interruption={{ kind }} />,
+      );
+      expect(screen.getByText(label)).toBeVisible();
+      rerender(
+        <MediaView {...baseProps} interruption={{ kind }} waitingForMedia />,
+      );
+      expect(screen.queryByText(label)).toBeNull();
+      expect(screen.getByText("Waiting for media...")).toBeVisible();
+    },
+  );
+
   describe("with no video", () => {
     it("shows avatar", () => {
       render(<MediaView {...baseProps} video={undefined} />);

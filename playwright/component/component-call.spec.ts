@@ -14,6 +14,7 @@ import {
   startHarness,
 } from "./harness.ts";
 import { SpaHelpers } from "../spa-helpers.ts";
+import { advertiseFirstMemberAsHeld } from "../utils/held-member";
 
 /**
  * Element Call embedded as a React component, driven through the development
@@ -60,6 +61,26 @@ test("holds a call between two components on one page", async ({ page }) => {
     await expect(panes.nth(index).getByTestId("videoTile")).toHaveCount(2, {
       timeout: 60_000,
     });
+});
+
+test("shows a held device to a late joining component without holding its sibling", async ({
+  page,
+}) => {
+  const { username, roomId } = await createUserAndRoom("heldcomponent");
+  const panes = await startHarness(page, username, roomId);
+  const held = advertiseFirstMemberAsHeld(page);
+  await panes.first().getByTestId("lobby_joinCall").click({ timeout: 60_000 });
+  await expect(panes.first().getByTestId("videoTile")).toHaveCount(1, {
+    timeout: 60_000,
+  });
+  await held.published;
+  await panes.nth(1).getByTestId("lobby_joinCall").click({ timeout: 60_000 });
+  const receiver = panes.nth(1);
+  await expect(receiver.getByText("Temporarily on hold").first()).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(panes.first().getByText("Temporarily on hold")).toHaveCount(0);
+  await expect(receiver.getByTestId("audio").first()).toBeAttached();
 });
 
 test("keeps its modals inside the container it was given", async ({ page }) => {

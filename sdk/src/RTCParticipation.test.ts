@@ -315,6 +315,62 @@ describe("createRTCParticipation", () => {
     );
   });
 
+  it("combines membership and interruption without resuming a departed member", async () => {
+    const interrupted$ = new BehaviorSubject(true);
+    const { participation, fake, scope } = setup({ interrupted$ });
+    fake.prepared.resolve({ canDelegateDelayedLeave: false });
+    await flushPromises();
+    expect(fake.setPublishing).not.toHaveBeenCalledWith(true);
+    interrupted$.next(false);
+    expect(fake.setPublishing).toHaveBeenLastCalledWith(true);
+    interrupted$.next(true);
+    expect(fake.setPublishing).toHaveBeenLastCalledWith(false);
+    void participation.leave();
+    interrupted$.next(false);
+    expect(fake.setPublishing).toHaveBeenLastCalledWith(false);
+    scope.end();
+  });
+
+  it("supplies only a joined membership to peer status without rewriting application data", async () => {
+    const interrupted$ = new BehaviorSubject(true);
+    const { mockedSession, scope, fake, members$, join } = setup({
+      interrupted$,
+      applicationData: { initial: true },
+    });
+    const update = vi.fn(async () => {});
+    mockedSession.updateApplicationData = update;
+    members$.next([own]);
+    expect(fake.context.ownMembership$?.value).toBeNull();
+    fake.prepared.resolve({ canDelegateDelayedLeave: false });
+    await flushPromises();
+    expect(fake.context.ownMembership$?.value).toBe(own);
+    expect(join).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ applicationData: { initial: true } }),
+    );
+    interrupted$.next(false);
+    expect(update).not.toHaveBeenCalled();
+    scope.end();
+  });
+
+  it("never advertises a previous legacy join as the current peer status owner", async () => {
+    const interrupted$ = new BehaviorSubject(true);
+    const { mockedSession, scope, fake, members$ } = setup({ interrupted$ });
+    Object.defineProperty(mockedSession, "localLegacyJoinId", {
+      value: "b".repeat(32),
+    });
+    const stale = { ...own, legacyJoinId: "a".repeat(32) };
+    members$.next([stale]);
+    fake.prepared.resolve({ canDelegateDelayedLeave: false });
+    await flushPromises();
+    expect(fake.context.ownMembership$?.value).toBeNull();
+    const current = { ...own, legacyJoinId: "b".repeat(32) };
+    members$.next([stale, current]);
+    expect(fake.context.ownMembership$?.value).toBe(current);
+    scope.end();
+  });
+
   it("publishes only while joined", async () => {
     const { participation, session, fake, scope } = setup();
     const ended = vi.fn();

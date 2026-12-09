@@ -83,7 +83,9 @@ function setup(
   connectionMap$: BehaviorSubject<Epoch<ConnectionMap>>;
   localTransport$: BehaviorSubject<TransportLocator | null>;
   audioOutputDeviceId$: BehaviorSubject<string | undefined>;
+  interrupted$: BehaviorSubject<boolean>;
 } {
+  const interrupted$ = new BehaviorSubject(false);
   const connectionMap$ = new BehaviorSubject(mapOf());
   const localTransport$ = new BehaviorSubject<TransportLocator | null>(null);
   const audioOutputDeviceId$ = new BehaviorSubject<string | undefined>(
@@ -94,14 +96,275 @@ function setup(
     connectionMap$: scope.behavior(connectionMap$),
     localTransport$: scope.behavior(localTransport$),
     publish,
+    interrupted$,
     audioOutputDeviceId$,
     encryptionSystem: { kind: E2eeType.NONE },
     logger,
   });
-  return { media, connectionMap$, localTransport$, audioOutputDeviceId$ };
+  return {
+    media,
+    connectionMap$,
+    localTransport$,
+    audioOutputDeviceId$,
+    interrupted$,
+  };
 }
 
 describe("createLivekitLocalMedia", () => {
+  it.each(["microphone", "camera"] as const)(
+    "restores the other source while %s remains pending and ignores its stale completion",
+    async (slow) => {
+      const { media, interrupted$, connectionMap$, localTransport$ } = setup(
+        testScope(),
+        [{ source: "microphone" }, { source: "camera" }],
+      );
+      const { connection, participant } = fakeConnection();
+      const held = Promise.withResolvers<void>();
+      const resumed: Track.Source[] = [];
+      let signal: AbortSignal | undefined;
+      vi.mocked(participant.recoverCapture).mockImplementation(
+        async (source, operation) => {
+          if (source === slow) {
+            signal = operation;
+            await held.promise;
+          }
+          if (!operation?.aborted && source) resumed.push(source);
+        },
+      );
+      connectionMap$.next(mapOf(connection));
+      localTransport$.next(localTransport);
+      media.setPublishing(true);
+      await flushPromises();
+
+      interrupted$.next(true);
+      media.setPublishing(false);
+      expect(participant.setCaptureAllowed).toHaveBeenLastCalledWith(false);
+      interrupted$.next(false);
+      media.setPublishing(true);
+      await flushPromises();
+      const other = slow === "camera" ? "microphone" : "camera";
+      expect(resumed).toEqual([other]);
+      expect(media.interruption$.value).toEqual({
+        kind: "resuming",
+        ready: [other],
+      });
+
+      media.setCaptureIntent({ source: slow }, false);
+      expect(signal?.aborted).toBe(true);
+      held.resolve();
+      await flushPromises();
+      expect(media.interruption$.value.kind).toBe("normal");
+      expect(resumed).toHaveLength(1);
+    },
+  );
+
+  it("keeps a camera resuming until its caller-held sender attaches and reports rejection without failing the call", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup(
+      testScope(),
+      [{ source: "microphone" }, { source: "camera" }],
+    );
+    const { connection, participant } = fakeConnection();
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    media.setPublishing(true);
+    await flushPromises();
+
+    const cameraSender = Promise.withResolvers<void>();
+    vi.mocked(
+      track(participant, Track.Source.Camera).resumeUpstream,
+    ).mockReturnValueOnce(cameraSender.promise);
+    interrupted$.next(true);
+    media.setPublishing(false);
+    interrupted$.next(false);
+    media.setPublishing(true);
+    await flushPromises();
+    expect(track(participant, Track.Source.Microphone).isUpstreamPaused).toBe(
+      false,
+    );
+    expect(media.interruption$.value.kind).toBe("resuming");
+    cameraSender.reject(new Error("sender attach failed"));
+    await flushPromises();
+    expect(media.interruption$.value).toEqual({
+      kind: "unavailable",
+      sources: ["camera"],
+      ready: ["microphone"],
+    });
+    expect(media.publishError$.value).toBeNull();
+    expect(media.connectionState$.value).toBe(MediaConnectionState.Connected);
+  });
+
+  it("bounds a missing publisher and starts the wanted source when a replacement arrives", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup();
+    localTransport$.next(localTransport);
+    interrupted$.next(true);
+    vi.useFakeTimers();
+    try {
+      interrupted$.next(false);
+      media.setPublishing(true);
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(media.interruption$.value).toEqual({
+        kind: "unavailable",
+        sources: ["microphone"],
+      });
+      const { connection, participant } = fakeConnection();
+      connectionMap$.next(mapOf(connection));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(participant.setMicrophoneEnabled).toHaveBeenCalledWith(
+        true,
+        undefined,
+      );
+      expect(media.interruption$.value.kind).toBe("normal");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards initial publication rejected by a hold and confirms the fresh publication", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup();
+    const { connection, participant } = fakeConnection();
+    const old = Promise.withResolvers<never>();
+    vi.mocked(participant.setMicrophoneEnabled).mockReturnValueOnce(
+      old.promise,
+    );
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    media.setPublishing(true);
+    await flushPromises();
+    interrupted$.next(true);
+    media.setPublishing(false);
+    old.reject(new DOMException("Capture revoked", "AbortError"));
+    await flushPromises();
+    expect(media.publishError$.value).toBeNull();
+    expect(media.initialMicrophonePublication$.value.kind).toBe("pending");
+    interrupted$.next(false);
+    media.setPublishing(true);
+    await flushPromises();
+    expect(media.initialMicrophonePublication$.value.kind).toBe("published");
+    expect(media.publishError$.value).toBeNull();
+  });
+
+  it("revokes only the source that missed its deadline and rejects its late success", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup(
+      testScope(),
+      [{ source: "microphone" }, { source: "camera" }],
+    );
+    const { connection, participant } = fakeConnection();
+    const camera = Promise.withResolvers<void>();
+    let cameraSignal: AbortSignal | undefined;
+    vi.mocked(participant.recoverCapture).mockImplementation(
+      async (source, signal) => {
+        if (source !== Track.Source.Camera) return;
+        cameraSignal = signal;
+        await camera.promise;
+      },
+    );
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    media.setPublishing(true);
+    await flushPromises();
+
+    vi.useFakeTimers();
+    try {
+      interrupted$.next(true);
+      media.setPublishing(false);
+      interrupted$.next(false);
+      media.setPublishing(true);
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(media.interruption$.value).toEqual({
+        kind: "unavailable",
+        sources: ["camera"],
+        ready: ["microphone"],
+      });
+      expect(cameraSignal?.aborted).toBe(true);
+      expect(participant.setCaptureAllowed).toHaveBeenLastCalledWith(true);
+      camera.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(media.interruption$.value.kind).toBe("unavailable");
+      expect(participant.recoverCapture).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a newer accepted Off when an old enable fails against an unmuted publication", async () => {
+    const { media, connectionMap$, localTransport$ } = setup();
+    const first = fakeConnection();
+    connectionMap$.next(mapOf(first.connection));
+    localTransport$.next(localTransport);
+    media.setCaptureIntent({ source: "microphone" }, true);
+    media.setPublishing(true);
+    await flushPromises();
+    const old = Promise.withResolvers<LocalTrackPublication | undefined>();
+    const publication = first.participant.getTrackPublication(
+      Track.Source.Microphone,
+    );
+    vi.mocked(first.participant.setMicrophoneEnabled)
+      .mockImplementationOnce(async () => old.promise)
+      .mockResolvedValueOnce(publication);
+    const stale = media.tracks$.value![0].setEnabled(true);
+    media.setCaptureIntent({ source: "microphone" }, false);
+    expect(first.participant.setMicrophoneEnabled).toHaveBeenLastCalledWith(
+      false,
+    );
+    old.reject(new Error("Late enable failed"));
+    await stale;
+
+    const replacement = fakeConnection();
+    connectionMap$.next(mapOf(replacement.connection));
+    await flushPromises();
+    expect(replacement.participant.setMicrophoneEnabled).not.toHaveBeenCalled();
+  });
+
+  it("recovers a failed first publication through the fresh On path when there is no track", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup();
+    const { connection, participant } = fakeConnection();
+    interrupted$.next(true);
+    media.setCaptureIntent({ source: "microphone" }, true);
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    await flushPromises();
+    vi.mocked(participant.setMicrophoneEnabled).mockRejectedValueOnce(
+      new DOMException("Microphone refused", "NotAllowedError"),
+    );
+    interrupted$.next(false);
+    media.setPublishing(true);
+    await flushPromises();
+    expect(media.tracks$.value).toHaveLength(0);
+    expect(media.interruption$.value).toEqual({
+      kind: "unavailable",
+      sources: ["microphone"],
+    });
+    const recovered = await media.publish({ source: "microphone" });
+    expect(recovered.source).toBe("microphone");
+    expect(media.interruption$.value.kind).toBe("normal");
+    expect(participant.setMicrophoneEnabled).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses normal guarded capture after a replacement arrives during a hold", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup();
+    const first = fakeConnection();
+    connectionMap$.next(mapOf(first.connection));
+    localTransport$.next(localTransport);
+    media.setPublishing(true);
+    await flushPromises();
+    interrupted$.next(true);
+    media.setPublishing(false);
+    const next = fakeConnection();
+    connectionMap$.next(mapOf(next.connection));
+    await flushPromises();
+    expect(next.participant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    expect(next.participant.setCaptureAllowed).toHaveBeenLastCalledWith(false);
+    interrupted$.next(false);
+    media.setPublishing(true);
+    await flushPromises();
+    expect(next.participant.setMicrophoneEnabled).toHaveBeenCalledWith(
+      true,
+      undefined,
+    );
+    expect(media.interruption$.value.kind).toBe("normal");
+    expect(first.participant.recoverCapture).not.toHaveBeenCalled();
+  });
+
   it.each([
     new DOMException("permission refused", "NotAllowedError"),
     new Error("microphone publication rejected"),
@@ -472,6 +735,7 @@ function track(
 function fakeLocalTrack(source: Track.Source): LocalTrack {
   const state = { isMuted: false, isUpstreamPaused: false };
   const t = {
+    ...mockEmitter<LocalTrack>(),
     source,
     get isMuted() {
       return state.isMuted;
@@ -559,6 +823,8 @@ function fakeLocalParticipant(): LocalParticipant {
   const participant = {
     ...emitter,
     identity: "@alice:example.org:DEVICE",
+    setCaptureAllowed: vi.fn(),
+    recoverCapture: vi.fn(async () => {}),
     isLocal: true,
     isSpeaking: false,
     audioLevel: 0,
