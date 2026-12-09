@@ -1525,7 +1525,7 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
     });
   });
 
-  test("recipient has placeholder tile while ringing or timed out", () => {
+  test("recipient has an untyped placeholder for an invitation without intent", () => {
     withTestScheduler(({ schedule, expectObservable }) => {
       withCallViewModel(
         {
@@ -1547,7 +1547,7 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
             b: expect.objectContaining({
               type: "ringing",
               userId: alice.userId,
-              intent: "audio",
+              intent: undefined,
             }),
           });
           // Layout should show placeholder media for the participant we're
@@ -1580,10 +1580,10 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
           // Fire a ringing notification
           schedule("n", {
             n: () => {
-              rtcSession.emit(
-                MatrixRTCSessionEvent.DidSendCallNotification,
-                mockRingEvent("$notif1", 30),
-              );
+              rtcSession.emit(MatrixRTCSessionEvent.DidSendCallNotification, {
+                ...mockRingEvent("$notif1", 30),
+                "m.call.intent": "audio",
+              });
             },
           });
 

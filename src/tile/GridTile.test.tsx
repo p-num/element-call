@@ -115,14 +115,17 @@ test("GridTile displays local media", async () => {
   screen.getByText("Alice");
 });
 
-test("GridTile displays ringing media", async () => {
+test.each([
+  { intent: "audio", label: "Voice call · Calling…" },
+  { intent: undefined, label: "Call · Calling…" },
+] as const)("GridTile displays $label", async ({ intent, label }) => {
   const pickupState$ = new BehaviorSubject<
     RingingMediaViewModel["pickupState$"]["value"]
   >("ringing");
   const vm = createRingingMedia({
     pickupState$,
     id: "test",
-    intent: "audio",
+    intent,
     userId: "@alice:example.org",
     displayName$: constant("Alice"),
     mxcAvatarUrl$: constant(undefined),
@@ -146,7 +149,7 @@ test("GridTile displays ringing media", async () => {
   expect(await axe(container)).toHaveNoViolations();
   // Name and status should be visible
   screen.getByText("Alice");
-  screen.getByText("Calling…");
+  screen.getByText(label);
 
   // Alice declines the call
   act(() => pickupState$.next("decline"));

@@ -21,12 +21,12 @@ import {
 export interface RingingMediaViewModel extends BaseMediaViewModel {
   type: "ringing";
   pickupState$: Behavior<"ringing" | "timeout" | "decline">;
-  intent: RTCCallIntent;
+  intent: RTCCallIntent | undefined;
 }
 
 export interface RingingMediaInputs extends BaseMediaInputs {
   pickupState$: Behavior<"ringing" | "timeout" | "decline">;
-  intent: RTCCallIntent;
+  intent: RTCCallIntent | undefined;
 }
 
 export function createRingingMedia({

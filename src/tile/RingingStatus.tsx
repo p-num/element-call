@@ -23,19 +23,29 @@ interface Props {
 export const RingingStatus: FC<Props> = ({ vm }) => {
   const { t } = useTranslation();
   const pickupState = useBehavior(vm.pickupState$);
-  const Icon =
-    pickupState === "ringing"
-      ? vm.intent === "video"
-        ? VideoCallSolidIcon
-        : VoiceCallSolidIcon
-      : EndCallIcon;
+  if (pickupState !== "ringing") {
+    return (
+      <>
+        <EndCallIcon aria-hidden />
+        {t("video_tile.call_ended")}
+      </>
+    );
+  }
+
+  const { Icon, typeLabel } =
+    vm.intent === "audio"
+      ? { Icon: VoiceCallSolidIcon, typeLabel: t("video_tile.voice_call") }
+      : vm.intent === "video"
+        ? { Icon: VideoCallSolidIcon, typeLabel: t("video_tile.video_call") }
+        : { Icon: undefined, typeLabel: t("video_tile.call") };
 
   return (
     <>
-      <Icon aria-hidden />
-      {pickupState === "ringing"
-        ? t("video_tile.calling")
-        : t("video_tile.call_ended")}
+      {Icon && <Icon aria-hidden />}
+      {t("video_tile.call_progress_with_type", {
+        type: typeLabel,
+        progress: t("video_tile.calling"),
+      })}
     </>
   );
 };
