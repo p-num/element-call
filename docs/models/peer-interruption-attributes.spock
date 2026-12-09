@@ -1,4 +1,3 @@
-// A retained status revision cannot be overwritten by an older participant update.
 const MUTABLE_KEY: Bool;
 const IGNORE_LIFETIME: Bool;
 type Ticket = 0..3;

@@ -230,7 +230,6 @@ async function peerPeak(frame: FrameLocator): Promise<number> {
       input.connect(analyser);
       const samples = new Float32Array(analyser.fftSize);
       let peak = 0;
-      // The fake microphone beeps periodically. Sample a full interval.
       for (let frame = 0; frame < 60; frame++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
         analyser.getFloatTimeDomainData(samples);
