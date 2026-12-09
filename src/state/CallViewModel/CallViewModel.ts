@@ -726,18 +726,50 @@ export function createCallViewModel$(
     ),
   );
 
+  const remoteAlertEventIds$ = scope.behavior<ReadonlySet<string>>(
+    (hostBridge.remoteAlert$ ?? NEVER).pipe(
+      scan((seen, request) => {
+        // Always acknowledge host alerts (including stale, duplicate, or wrong-room
+        // requests) so the widget transport never hangs.
+        request.reply();
+        const roomId = request.data?.room_id;
+        const eventId = request.data?.event_id;
+        if (
+          roomId !== matrixRoom.roomId ||
+          typeof eventId !== "string" ||
+          eventId.length === 0 ||
+          seen.has(eventId)
+        ) {
+          return seen;
+        }
+        const next = new Set(seen);
+        if (next.size >= 16) {
+          const oldest = next.values().next().value;
+          if (oldest !== undefined) next.delete(oldest);
+        }
+        next.add(eventId);
+        return next;
+      }, new Set<string>()),
+      distinctUntilChanged(),
+    ),
+    new Set<string>(),
+  );
+
   const ringingMedia$ = scope.behavior<RingingMediaViewModel | null>(
     ringAttempts$.pipe(
-      switchMap(({ intent, recipient, outcome$ }) =>
+      switchMap(({ invitationId, intent, recipient, outcome$ }) =>
         outcome$.pipe(
           startWith("ringing" as const),
           generateItems(
             "CallViewModel ringingMedia$",
             function* (pickupState) {
               if (pickupState !== "accept")
-                yield { keys: [intent, recipient], data: pickupState };
+                yield {
+                  keys: [invitationId, intent, recipient],
+                  data: pickupState,
+                };
             },
-            (scope, pickupState$, intent, userId) => {
+            (scope, pickupState$, invitationId, intent, userId) => {
               const member$ = matrixRoomMembers$.pipe(
                 map((members) => members.find((m) => m.userId === userId)),
               );
@@ -751,6 +783,15 @@ export function createCallViewModel$(
                   member$.pipe(map((m) => m?.getMxcAvatarUrl())),
                 ),
                 pickupState$,
+                remoteAlert$: scope.behavior(
+                  combineLatest([pickupState$, remoteAlertEventIds$]).pipe(
+                    map(
+                      ([pickupState, alertIds]) =>
+                        pickupState === "ringing" && alertIds.has(invitationId),
+                    ),
+                    distinctUntilChanged(),
+                  ),
+                ),
                 intent,
               });
             },

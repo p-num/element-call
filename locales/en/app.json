@@ -282,6 +282,7 @@
     "call_ended": "Call ended",
     "call_progress_with_type": "{{type}} · {{progress}}",
     "calling": "Calling…",
+    "ringing": "Ringing…",
     "camera_interrupted": "Camera interrupted",
     "camera_starting": "Video loading...",
     "capture_interrupted": "Microphone and camera interrupted",

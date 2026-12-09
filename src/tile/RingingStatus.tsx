@@ -23,6 +23,7 @@ interface Props {
 export const RingingStatus: FC<Props> = ({ vm }) => {
   const { t } = useTranslation();
   const pickupState = useBehavior(vm.pickupState$);
+  const remoteAlert = useBehavior(vm.remoteAlert$);
   if (pickupState !== "ringing") {
     return (
       <>
@@ -44,7 +45,9 @@ export const RingingStatus: FC<Props> = ({ vm }) => {
       {Icon && <Icon aria-hidden />}
       {t("video_tile.call_progress_with_type", {
         type: typeLabel,
-        progress: t("video_tile.calling"),
+        progress: remoteAlert
+          ? t("video_tile.ringing")
+          : t("video_tile.calling"),
       })}
     </>
   );

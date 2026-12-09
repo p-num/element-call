@@ -18,9 +18,13 @@ import { RingingStatus } from "./RingingStatus";
 
 function PickupStatus({
   intent,
-}: Pick<RingingMediaViewModel, "intent">): JSX.Element {
+  remoteAlert = false,
+}: Pick<RingingMediaViewModel, "intent"> & {
+  remoteAlert?: boolean;
+}): JSX.Element {
   const snapshot = useStaticViewModel({
     pickupState: "ringing" as const,
+    remoteAlert,
     displayName: "Alice",
     mxcAvatarUrl: undefined,
   });
@@ -38,6 +42,7 @@ const meta = {
   component: PickupStatus,
   argTypes: {
     intent: { control: "select", options: ["audio", "video", undefined] },
+    remoteAlert: { control: "boolean" },
   },
 } satisfies Meta<typeof PickupStatus>;
 
@@ -68,6 +73,15 @@ export const Unknown: Story = {
   play: async ({ canvasElement }) => {
     await expect(
       within(canvasElement).getByText("Call · Calling…"),
+    ).toBeVisible();
+  },
+};
+
+export const VoiceRinging: Story = {
+  args: { intent: "audio", remoteAlert: true },
+  play: async ({ canvasElement }) => {
+    await expect(
+      within(canvasElement).getByText("Voice call · Ringing…"),
     ).toBeVisible();
   },
 };

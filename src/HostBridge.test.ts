@@ -42,6 +42,29 @@ function mockTransport(): {
 }
 
 describe("createWidgetHostBridge", () => {
+  test("forwards remote call alert widget actions and replies with an empty payload", () => {
+    const transport = mockTransport();
+    const widget = mockWidget({ transport } as unknown as Partial<WidgetApi>);
+    const bridge = createWidgetHostBridge(widget);
+    const received: unknown[] = [];
+    const sub = bridge.remoteAlert$!.subscribe((req) => {
+      received.push(req.data);
+      req.reply();
+    });
+    const detail = {
+      action: ElementWidgetActions.RemoteCallAlert,
+      data: { room_id: "!room:example.org", event_id: "$notif1" },
+    };
+    widget.lazyActions.emit(
+      ElementWidgetActions.RemoteCallAlert,
+      new CustomEvent(ElementWidgetActions.RemoteCallAlert, { detail }),
+    );
+    expect(received).toEqual([
+      { room_id: "!room:example.org", event_id: "$notif1" },
+    ]);
+    expect(transport.reply).toHaveBeenCalledWith(detail, {});
+    sub.unsubscribe();
+  });
   test("keeps unsupported host telemetry rejection visible to the negotiated caller", async () => {
     const transport = mockTransport();
     const unsupported = new Error("unsupported custom action");

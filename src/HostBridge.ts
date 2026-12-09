@@ -46,6 +46,12 @@ export type DeviceMuteRequest = {
 export type HangupRequest = { wait_for_leave?: boolean } | null | undefined;
 export type HangupReply = { left: boolean };
 
+/** Host confirmation that the remote peer's device presented the incoming call alert. */
+export type RemoteCallAlertRequest = {
+  room_id?: unknown;
+  event_id?: unknown;
+};
+
 /**
  * Something the host has asked of Element Call, which it is expected to
  * acknowledge.
@@ -115,6 +121,8 @@ export interface HostBridge {
   hangUp$: Observable<HostRequest<HangupRequest, HangupReply | void>>;
   /** The host wants to change, or read back, the device mute state. */
   deviceMute$: Observable<HostRequest<DeviceMuteRequest, DeviceMuteState>>;
+  /** The host confirmed an encrypted ringing receipt for an outgoing call invitation. */
+  remoteAlert$?: Observable<HostRequest<RemoteCallAlertRequest>>;
 
   // What the host is, and is capable of.
 
@@ -158,6 +166,7 @@ export const nullHostBridge: HostBridge = {
   join$: NEVER,
   hangUp$: NEVER,
   deviceMute$: NEVER,
+  remoteAlert$: NEVER,
   // Standalone, the account is Element Call's own: it signed the user in, so
   // it may offer to change the profile.
   supportsProfileChanges: true,
@@ -269,6 +278,7 @@ export function createWidgetHostBridge(
     join$: requests(ElementWidgetActions.JoinCall),
     hangUp$: requests(ElementWidgetActions.HangupCall),
     deviceMute$: requests(ElementWidgetActions.DeviceMute),
+    remoteAlert$: requests(ElementWidgetActions.RemoteCallAlert),
     // The client we are a widget of signed the user in, so the profile is its
     // to manage
     supportsProfileChanges: false,
