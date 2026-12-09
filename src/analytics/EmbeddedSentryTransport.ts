@@ -21,12 +21,17 @@ import {
   sentryPerformanceEnabled,
   sentryPerformanceGeneration,
 } from "./SentryReporting";
+import { embeddedErrorAttribution } from "./EmbeddedCallAttribution";
 
 type Transport = ReturnType<typeof makeFetchTransport>;
 type Envelope = Parameters<Transport["send"]>[0];
 type Client = NonNullable<ReturnType<typeof getClient>>;
 type EventType = "event" | "transaction";
-type CaptureConsent = { type: EventType; generation: number };
+type CaptureConsent = {
+  type: EventType;
+  generation: number;
+  attribution?: ReturnType<typeof embeddedErrorAttribution>;
+};
 
 export function createEmbeddedSentryReporting(
   delegateTransport: typeof makeFetchTransport,
@@ -43,7 +48,15 @@ export function createEmbeddedSentryReporting(
         const type = event.type ?? "event";
         if (type !== "event" && type !== "transaction") return;
         const generation = currentConsentGeneration(type);
-        if (generation !== undefined) captured.set(hint, { type, generation });
+        if (generation !== undefined)
+          captured.set(hint, {
+            type,
+            generation,
+            attribution:
+              type === "event"
+                ? embeddedErrorAttribution(hint.originalException)
+                : undefined,
+          });
       });
       client.on("beforeSendEvent", (event, hint) => {
         if (!hint) return;
@@ -102,12 +115,18 @@ function safeEnvelope(
     )
       events.push([
         { type: item.type },
-        safeEvent(payload as Event, {
-          ...metadata,
-          environment: embeddedSentryEnvironment(metadata.environment),
-          event_id: header.event_id,
-          type: item.type === "transaction" ? "transaction" : undefined,
-        }),
+        safeEvent(
+          payload as Event,
+          {
+            ...metadata,
+            environment: embeddedSentryEnvironment(metadata.environment),
+            event_id: header.event_id,
+            type: item.type === "transaction" ? "transaction" : undefined,
+          },
+          consent.attribution?.isCurrent()
+            ? consent.attribution.context
+            : undefined,
+        ),
       ]);
   }
   if (events.length === 0) return undefined;
@@ -120,6 +139,7 @@ function safeEnvelope(
 function safeEvent(
   event: Event,
   metadata: Pick<Event, "environment" | "release" | "event_id" | "type">,
+  call?: NonNullable<ReturnType<typeof embeddedErrorAttribution>>["context"],
 ): Event {
   const { exception, debug_meta: debugMeta, contexts, spans } = event;
   const trace = contexts?.trace;
@@ -166,8 +186,9 @@ function safeEvent(
         ];
       }),
     },
-    contexts:
-      trace && validTraceIds(trace)
+    contexts: {
+      ...(call && { call }),
+      ...(trace && validTraceIds(trace)
         ? {
             trace: {
               trace_id: trace.trace_id,
@@ -177,7 +198,8 @@ function safeEvent(
               status: safeSpanStatus(trace.status),
             },
           }
-        : undefined,
+        : {}),
+    },
     spans: spans?.filter(validTraceIds).map((span) => ({
       trace_id: span.trace_id,
       span_id: span.span_id,

@@ -211,8 +211,10 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       if (
         notification?.notification_type === "ring" &&
         notification.lifetime > 0
-      )
+      ) {
         telemetry.ringing();
+        void telemetry.invitationSent(notification.event_id);
+      }
     });
 
     const vm = createCallViewModel$(
@@ -238,6 +240,10 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       reactionsReader.reactions$,
     );
     setVm(vm);
+
+    vm.fatalError$.pipe(scope.bind()).subscribe((error) => {
+      if (error) telemetry.attributeRtcError(error);
+    });
 
     vm.leave$.pipe(scope.bind()).subscribe((reason) => {
       telemetry.end(

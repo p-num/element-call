@@ -17,17 +17,28 @@ import {
   MatrixRTCSessionEvent,
 } from "matrix-js-sdk/lib/matrixrtc";
 import {
+  catchError,
   combineLatest,
+  concat,
   distinctUntilChanged,
+  EMPTY,
   filter,
   fromEvent,
   map,
   merge,
+  of,
   startWith,
+  switchMap,
+  take,
+  takeUntil,
+  timer,
 } from "rxjs";
 import {
   ErrorCode,
   type RTCParticipation,
+  type MediaTrack,
+  type MediaStreamStats,
+  type RemoteRTCMember,
   type ObservableScope,
   PeerConnectionTimeoutError,
   SFURoomCreationRestrictedError,
@@ -43,6 +54,7 @@ import {
 import { reportCallFailure } from "../analytics/CallDiagnostics";
 import { Anonymity, PosthogAnalytics } from "../analytics/PosthogAnalytics";
 import { type HostBridge, nullHostBridge } from "../HostBridge";
+import { beginEmbeddedCallAttribution } from "../analytics/EmbeddedCallAttribution";
 
 /** Build this before slot.join(), so synchronous join failures have an attempt. */
 export function createCallTelemetry(
@@ -58,8 +70,16 @@ export function createCallTelemetry(
   const version = import.meta.env.VITE_APP_VERSION || "dev";
   const analytics = PosthogAnalytics.instance;
   const isCurrent = analytics.callLifetime();
+  const canReportCorrelation = (): boolean =>
+    analytics.getAnonymity() === Anonymity.Pseudonymous;
   const hostOwnsLifecycle =
     hostCallTelemetryEnabled && hostBridge.notifyCallTelemetry !== undefined;
+  const attribution =
+    import.meta.env.VITE_PACKAGE === "embedded" && hostOwnsLifecycle
+      ? beginEmbeddedCallAttribution(
+          () => isCurrent() && canReportCorrelation(),
+        )
+      : undefined;
   return new CallTelemetry({
     callKind: Object.values(direct).some(
       (rooms) => Array.isArray(rooms) && rooms.includes(room.roomId),
@@ -70,7 +90,11 @@ export function createCallTelemetry(
     hostAppVersion: hostBridge === nullHostBridge ? version : "unknown",
     hostAppBuild: hostBridge === nullHostBridge ? version : "unknown",
     isCurrent,
+    canReportCorrelation,
     lifecycleOwner: hostOwnsLifecycle ? "host" : "component",
+    onHostAcknowledged: attribution?.acknowledge,
+    attributeRtcError: attribution?.markRtcFailure,
+    endAttribution: attribution?.end,
     track: (event) => {
       if (isCurrent()) analytics.trackCallEvent(event);
     },
@@ -105,6 +129,26 @@ export function observeCallTelemetry(
       )
       .subscribe(() => telemetry.captureRecoveryFailed(source));
   }
+  const remoteTracks$ = participation.remoteMembers$.pipe(
+    switchMap(remoteTracks),
+  );
+  for (const kind of ["audio", "video"] as const) {
+    remoteTracks$
+      .pipe(
+        map((tracks) =>
+          tracks.filter((track) => track.kind === kind).slice(0, 8),
+        ),
+        distinctUntilChanged(
+          (before, after) =>
+            before.length === after.length &&
+            before.every((track, i) => track === after[i]),
+        ),
+        switchMap((tracks) => merge(...tracks.map(decodedMedia))),
+        take(1),
+        scope.bind(),
+      )
+      .subscribe(() => telemetry.remoteMedia(kind));
+  }
   combineLatest([
     participation.state$,
     participation.initialMicrophonePublication$,
@@ -132,9 +176,6 @@ export function observeCallTelemetry(
         case "failed":
           if (isPermissionRefused(state.error)) telemetry.permissionRefused();
           else telemetry.fail(classifyCallFailure(state.error));
-          break;
-        case "left":
-          telemetry.end();
           break;
       }
     });
@@ -204,8 +245,41 @@ export function observeCallTelemetry(
   scope.onEnd(() => {
     active = false;
     digests.clear();
-    telemetry.end();
+    telemetry.close();
   });
+}
+
+function remoteTracks(members: RemoteRTCMember[]) {
+  if (members.length === 0) return of([]);
+  return combineLatest(members.map((member) => member.tracks$)).pipe(
+    map((memberships) => memberships.flatMap((tracks) => tracks ?? [])),
+  );
+}
+
+function decodedMedia(track: MediaTrack) {
+  return concat(
+    track.stats$(250).pipe(takeUntil(timer(15_000))),
+    track.stats$(1000),
+  ).pipe(
+    filter((stats) => hasDecodedRemoteMedia(track.kind, stats)),
+    catchError(() => EMPTY),
+  );
+}
+
+function hasDecodedRemoteMedia(
+  kind: "audio" | "video",
+  stats: MediaStreamStats,
+): boolean {
+  if (stats?.type !== "inbound-rtp") return false;
+  if (kind === "video")
+    return "framesDecoded" in stats && (stats.framesDecoded ?? 0) > 0;
+  return (
+    "jitterBufferEmittedCount" in stats &&
+    "concealedSamples" in stats &&
+    stats.jitterBufferEmittedCount !== undefined &&
+    stats.concealedSamples !== undefined &&
+    stats.jitterBufferEmittedCount > stats.concealedSamples
+  );
 }
 
 function isCurrentLocalGeneration(

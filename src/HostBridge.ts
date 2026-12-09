@@ -22,6 +22,7 @@ import {
 import {
   type LifecycleReport,
   type LifecycleAcknowledgement,
+  type NativeCallHost,
 } from "./analytics/CallTelemetry";
 
 // Note: these are type aliases rather than interfaces so that they satisfy the
@@ -232,7 +233,23 @@ export function createWidgetHostBridge(
         )
       )
         return undefined;
-      return { hostAttemptId };
+      const { hostPlatform, hostAppVersion, hostAppBuild } = response;
+      const host: NativeCallHost | undefined =
+        (hostPlatform === "ios" || hostPlatform === "android") &&
+        typeof hostAppVersion === "string" &&
+        /^\d{1,8}(?:\.\d{1,8}){1,3}$/.test(hostAppVersion) &&
+        typeof hostAppBuild === "string" &&
+        /^\d{1,18}$/.test(hostAppBuild)
+          ? {
+              platform: hostPlatform,
+              version: hostAppVersion,
+              build: hostAppBuild,
+            }
+          : undefined;
+      return {
+        hostAttemptId: hostAttemptId.toLowerCase(),
+        ...(host && { host }),
+      };
     },
     notifyHungUp: async () => send(ElementWidgetActions.HangupCall),
     notifyDeviceMute: async (state) =>
@@ -294,6 +311,8 @@ function validatedLifecycleReport(
   const phases = [
     "initiation",
     "ringing",
+    "firstRemoteAudio",
+    "firstRemoteVideo",
     "connected",
     "disconnected",
     "reconnected",
@@ -319,6 +338,7 @@ function validatedLifecycleReport(
     "widgetLoadTimedOut",
     "webContentProcessTerminated",
     "componentEnded",
+    "unknown",
   ];
   if (
     !phases.includes(report.phase) ||
