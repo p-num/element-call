@@ -36,7 +36,7 @@ import { type Behavior } from "../../reactive/Behavior";
 import { type ObservableScope } from "../../reactive/ObservableScope";
 import { mapScoped } from "../../utils/mapScoped";
 import { type Connection } from "./Connection";
-import { type ParticipantSource } from "./LivekitMemberMedia";
+import { type ParticipantSource } from "./ParticipantSource";
 
 const prefix = "io.letro.call.interruption.";
 type Membership = Pick<RTCMember, "memberId" | "legacyJoinId">;

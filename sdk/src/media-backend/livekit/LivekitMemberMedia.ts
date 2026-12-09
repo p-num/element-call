@@ -42,13 +42,8 @@ import {
   createLivekitMediaTrack,
   createLocalLivekitMediaTrack,
 } from "./LivekitMediaTrack";
+import { type ParticipantSource } from "./ParticipantSource";
 import { shallowEquals as arrayShallowEquals } from "../../utils/array";
-
-/** Where a member's media comes from: its participant on a room, null while it has none. */
-export type ParticipantSource<P extends Participant = Participant> = {
-  participants: P[];
-  room: LivekitRoom;
-} | null;
 
 export function participantSourcesEqual<P extends Participant = Participant>(
   a: ParticipantSource<P>,

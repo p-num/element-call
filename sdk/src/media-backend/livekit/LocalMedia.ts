@@ -48,9 +48,9 @@ import { type Connection } from "./Connection";
 import { type ConnectionMap } from "./ConnectionMap";
 import {
   createLocalLivekitMemberMedia,
-  type ParticipantSource,
   participantSourcesEqual,
 } from "./LivekitMemberMedia";
+import { type ParticipantSource } from "./ParticipantSource";
 import { livekitSources } from "./LivekitMediaTrack";
 import { type DesiredMedia, Publisher } from "./Publisher";
 import { toMediaConnectionState } from "./connectionState";
