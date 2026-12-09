@@ -73,7 +73,7 @@ export function advertiseFirstMemberAsHeld(page: Page): {
       )
         token.resolve({ room: payload.video.room, identity: payload.sub });
     } catch {
-      /* A non-token response is not a publisher. */
+      return;
     }
   };
   page.on("response", response);
