@@ -102,7 +102,7 @@ export class CallDiagnosticTransport {
       !this.options.consent() ||
       !pending.isCurrent() ||
       payload.type !== undefined ||
-      payload.message !== "Unsuccessful call" ||
+      payload.message !== pending.event.message ||
       payload.exception?.values?.length !== 1 ||
       payload.exception.values[0].type !== "CallFailure"
     )
