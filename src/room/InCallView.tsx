@@ -44,7 +44,7 @@ import {
   callViewModelOptionsFromParams,
   type CaptureSettings,
   createCallViewModel$,
-  initialPublishRequests,
+  captureJoinPlan,
 } from "../state/CallViewModel/CallViewModel.ts";
 import { Grid, type TileProps } from "../grid/Grid";
 import { SpotlightTile } from "../tile/SpotlightTile";
@@ -184,16 +184,13 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       props.matrixRoom,
       rtcSlotOptions(props.e2eeSystem),
     );
+    const joinPlan = captureJoinPlan(props.muteStates, mediaDevices, capture);
     const rtcParticipation = (() => {
       try {
         return slot.join({
           ...rtcParticipationOptions(urlParams),
           interrupted$: hostBridge.interrupted$,
-          publish: initialPublishRequests(
-            props.muteStates,
-            mediaDevices,
-            capture,
-          ),
+          publish: joinPlan.requests,
         });
       } catch (error) {
         telemetry.fail({ cause: "other", stage: "media", step: "unknown" });
@@ -227,6 +224,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
         ...callViewModelOptionsFromParams(urlParams),
         encryptionSystem: props.e2eeSystem,
         capture,
+        captureJoin: joinPlan.seeds,
         videoProcessor$: scope.behavior(
           trackProcessorState$.pipe(map((state) => state.processor)),
         ),
