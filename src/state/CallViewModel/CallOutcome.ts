@@ -8,17 +8,25 @@ Please see LICENSE in the repository root for full details.
 import { EventType, RelationType, type MatrixClient } from "matrix-js-sdk";
 import { logger as rootLogger } from "matrix-js-sdk/lib/logger";
 
+/** Minimal timeline event surface used to locate a related notification. */
+export interface CallOutcomeTimelineEvent {
+  getType: () => string;
+  getSender: () => string | undefined;
+  getId: () => string | undefined;
+  getTs: () => number;
+  getContent: () => Record<string, unknown>;
+}
+
 /** Minimal room surface used to locate a related notification. */
 export interface CallOutcomeRoom {
   roomId: string;
   getLiveTimeline: () => {
-    getEvents: () => ReadonlyArray<{
-      getType: () => string;
-      getSender: () => string | undefined;
-      getId: () => string | undefined;
-    }>;
+    getEvents: () => ReadonlyArray<CallOutcomeTimelineEvent>;
   };
 }
+
+/** Maximum age (relative to call session start) for matching a related ring notification. */
+export const MAX_RELATED_NOTIFICATION_AGE_MS = 10 * 60 * 1000;
 
 /** Encrypted Direct-call disposition folded onto `m.rtc.notification`. */
 export const CALL_OUTCOME_EVENT_TYPE = "org.letro.call.outcome";
@@ -50,12 +58,14 @@ export interface CallOutcomeDecision {
 }
 
 export interface DecideCallOutcomeInput {
+  /** True only for Direct / 1:1 ringing calls; group calls never emit outcomes. */
+  isDirectCall: boolean;
   leaveReason: CallLeaveReason;
-  /** Event id of an `m.rtc.notification` this client sent (caller). */
+  /** Event id of a ringing `m.rtc.notification` this client sent (caller). */
   sentNotificationEventId: string | null;
-  /** Event id of a related notification found in the room (callee). */
+  /** Event id of a related ringing notification found in the room (callee). */
   relatedNotificationEventId: string | null;
-  /** True once a remote participant was observed in the RTC session. */
+  /** True once another user (excluding own other devices) was observed in the RTC session. */
   wasAnswered: boolean;
   answeredAtMs: number | null;
   endedAtMs: number;
@@ -64,12 +74,14 @@ export interface DecideCallOutcomeInput {
 /**
  * Choose whether to emit `org.letro.call.outcome` and which fields to send.
  *
- * Declines stay on `m.rtc.decline`. Caller emits cancelled/missed; answered is
- * emitted by the last leaver or caller, and the callee may emit answered too.
+ * Only Direct / 1:1 ringing calls emit outcomes. Declines stay on
+ * `m.rtc.decline`. Caller emits cancelled/missed; answered is emitted by the
+ * last leaver or caller, and the callee may emit answered too.
  */
 export function decideCallOutcome(
   input: DecideCallOutcomeInput,
 ): CallOutcomeDecision | null {
+  if (!input.isDirectCall) return null;
   if (input.leaveReason === "decline" || input.leaveReason === "error")
     return null;
 
@@ -115,20 +127,48 @@ export function buildCallOutcomeContent(
   return content;
 }
 
-/** Most recent `m.rtc.notification` in the live timeline not sent by us. */
+/**
+ * Most recent active ringing `m.rtc.notification` in the live timeline not sent
+ * by us, bounded by the notification's `lifetime` and a maximum recency window
+ * relative to `referenceTimeMs` (when the call session started).
+ */
 export function findRelatedRtcNotificationEventId(
   room: Pick<CallOutcomeRoom, "getLiveTimeline">,
   localUserId: string,
+  referenceTimeMs: number = Date.now(),
 ): string | null {
   const events = room.getLiveTimeline().getEvents();
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (
-      event.getType() === EventType.RTCNotification &&
-      event.getSender() !== localUserId
-    ) {
-      return event.getId() ?? null;
+    if (event.getType() !== EventType.RTCNotification) continue;
+    const sender = event.getSender();
+    if (!sender || sender === localUserId) continue;
+
+    const content = event.getContent();
+    if (content?.notification_type !== "ring") continue;
+
+    const eventTs = event.getTs();
+    if (!Number.isFinite(eventTs) || eventTs <= 0) continue;
+    if (referenceTimeMs - eventTs > MAX_RELATED_NOTIFICATION_AGE_MS) continue;
+
+    const lifetime = content.lifetime;
+    if (lifetime !== undefined) {
+      if (
+        typeof lifetime !== "number" ||
+        !Number.isFinite(lifetime) ||
+        lifetime <= 0
+      )
+        continue;
+      const effectiveLifetime = Math.min(
+        lifetime,
+        MAX_RELATED_NOTIFICATION_AGE_MS,
+      );
+      if (eventTs + effectiveLifetime < referenceTimeMs) continue;
     }
+
+    const eventId = event.getId();
+    if (!eventId) continue;
+    return eventId;
   }
   return null;
 }

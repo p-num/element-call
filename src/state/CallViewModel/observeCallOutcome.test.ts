@@ -11,15 +11,41 @@ import { BehaviorSubject, firstValueFrom, Subject, toArray } from "rxjs";
 
 import { testScope } from "../../utils/test";
 import { observeCallOutcome } from "./observeCallOutcome";
-import { CALL_OUTCOME_EVENT_TYPE } from "./CallOutcome";
+import {
+  CALL_OUTCOME_EVENT_TYPE,
+  type CallOutcomeTimelineEvent,
+} from "./CallOutcome";
 import { type CallNotificationWrapper } from "./CallNotificationLifecycle";
 
-function mockNotification(eventId: string): CallNotificationWrapper {
+function mockNotification(
+  eventId: string,
+  notificationType: "ring" | "notification" = "ring",
+  lifetime = 30_000,
+): CallNotificationWrapper {
   return {
     event_id: eventId,
-    lifetime: 30_000,
-    notification_type: "ring",
+    lifetime,
+    notification_type: notificationType,
   } as unknown as CallNotificationWrapper;
+}
+
+function mockTimelineNotification({
+  id = "$notify",
+  sender = "@alice:example.org",
+  ts = Date.now() - 5_000,
+  notificationType = "ring" as "ring" | "notification",
+  lifetime = 90_000,
+} = {}): CallOutcomeTimelineEvent {
+  return {
+    getType: () => EventType.RTCNotification,
+    getSender: () => sender,
+    getId: () => id,
+    getTs: () => ts,
+    getContent: () => ({
+      notification_type: notificationType,
+      lifetime,
+    }),
+  };
 }
 
 afterEach(() => {
@@ -36,7 +62,7 @@ describe("observeCallOutcome", () => {
       new BehaviorSubject<CallNotificationWrapper | null>(
         mockNotification("$notify"),
       );
-    const remotePresent$ = new BehaviorSubject(false);
+    const remoteMembers$ = new BehaviorSubject<Array<{ userId: string }>>([]);
     const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
 
     const reasonsPromise = firstValueFrom(
@@ -49,8 +75,9 @@ describe("observeCallOutcome", () => {
         },
         leave$,
         sentCallNotification$,
-        remotePresent$,
+        remoteMembers$,
         localUserId: "@me:example.org",
+        isDirectCall: true,
       }).pipe(toArray()),
     );
 
@@ -66,7 +93,7 @@ describe("observeCallOutcome", () => {
     scope.end();
   });
 
-  it("emits answered when a remote was present", async () => {
+  it("emits answered when another user was present", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2023-11-14T22:13:20.000Z"));
 
@@ -76,7 +103,7 @@ describe("observeCallOutcome", () => {
       new BehaviorSubject<CallNotificationWrapper | null>(
         mockNotification("$notify"),
       );
-    const remotePresent$ = new BehaviorSubject(false);
+    const remoteMembers$ = new BehaviorSubject<Array<{ userId: string }>>([]);
     const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
 
     const reasons$ = observeCallOutcome({
@@ -88,13 +115,14 @@ describe("observeCallOutcome", () => {
       },
       leave$,
       sentCallNotification$,
-      remotePresent$,
+      remoteMembers$,
       localUserId: "@me:example.org",
+      isDirectCall: true,
     });
 
     const reasonsPromise = firstValueFrom(reasons$.pipe(toArray()));
 
-    remotePresent$.next(true);
+    remoteMembers$.next([{ userId: "@alice:example.org" }]);
     vi.setSystemTime(new Date("2023-11-14T22:13:21.200Z"));
     leave$.next("user");
     leave$.complete();
@@ -116,6 +144,279 @@ describe("observeCallOutcome", () => {
     scope.end();
   });
 
+  it("does not emit in group (non-direct) calls", async () => {
+    const scope = testScope();
+    const leave$ = new Subject<"user">();
+    const sendEvent = vi.fn();
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!group:example.org",
+          getLiveTimeline: () => ({
+            getEvents: () => [mockTimelineNotification({ id: "$ring" })],
+          }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(
+            mockNotification("$notify", "ring"),
+          ),
+        remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
+        localUserId: "@me:example.org",
+        isDirectCall: false,
+      }).pipe(toArray()),
+    );
+
+    leave$.next("user");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["user"]);
+    expect(sendEvent).not.toHaveBeenCalled();
+    scope.end();
+  });
+
+  it("ignores non-ring sent notifications even in direct calls", async () => {
+    const scope = testScope();
+    const leave$ = new Subject<"user">();
+    const sendEvent = vi.fn();
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!dm:example.org",
+          getLiveTimeline: () => ({ getEvents: () => [] }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(
+            mockNotification("$group-notify", "notification"),
+          ),
+        remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    leave$.next("user");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["user"]);
+    expect(sendEvent).not.toHaveBeenCalled();
+    scope.end();
+  });
+
+  it("filters own user's other devices so a second own device never marks the call answered", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2023-11-14T22:13:20.000Z"));
+
+    const scope = testScope();
+    const leave$ = new Subject<"user">();
+    const sentCallNotification$ =
+      new BehaviorSubject<CallNotificationWrapper | null>(
+        mockNotification("$notify"),
+      );
+    const remoteMembers$ = new BehaviorSubject<Array<{ userId: string }>>([
+      { userId: "@me:example.org" },
+    ]);
+    const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!dm:example.org",
+          getLiveTimeline: () => ({ getEvents: () => [] }),
+        },
+        leave$,
+        sentCallNotification$,
+        remoteMembers$,
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    vi.setSystemTime(new Date("2023-11-14T22:13:25.000Z"));
+    leave$.next("user");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["user"]);
+    expect(sendEvent).toHaveBeenCalledWith(
+      "!dm:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      {
+        "m.relates_to": {
+          rel_type: "m.reference",
+          event_id: "$notify",
+        },
+        outcome: "cancelled",
+      },
+    );
+    scope.end();
+  });
+
+  it("records answered_at only when another user joins, not when own second device joins", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2023-11-14T22:13:20.000Z"));
+
+    const scope = testScope();
+    const leave$ = new Subject<"user">();
+    const remoteMembers$ = new BehaviorSubject<Array<{ userId: string }>>([
+      { userId: "@me:example.org" },
+    ]);
+    const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!dm:example.org",
+          getLiveTimeline: () => ({ getEvents: () => [] }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(
+            mockNotification("$notify"),
+          ),
+        remoteMembers$,
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    vi.setSystemTime(new Date("2023-11-14T22:13:30.000Z"));
+    remoteMembers$.next([
+      { userId: "@me:example.org" },
+      { userId: "@alice:example.org" },
+    ]);
+
+    vi.setSystemTime(new Date("2023-11-14T22:14:00.000Z"));
+    leave$.next("user");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["user"]);
+    expect(sendEvent).toHaveBeenCalledWith(
+      "!dm:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      {
+        "m.relates_to": {
+          rel_type: "m.reference",
+          event_id: "$notify",
+        },
+        outcome: "answered",
+        answered_at: Date.parse("2023-11-14T22:13:30.000Z"),
+        ended_at: Date.parse("2023-11-14T22:14:00.000Z"),
+      },
+    );
+    scope.end();
+  });
+
+  it("does not tag an unrelated stale notification as answered for a callee", async () => {
+    vi.useFakeTimers();
+    const sessionStart = Date.parse("2023-11-14T22:30:00.000Z");
+    vi.setSystemTime(sessionStart);
+
+    const scope = testScope();
+    const leave$ = new Subject<"allOthersLeft">();
+    const sendEvent = vi.fn();
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!dm:example.org",
+          getLiveTimeline: () => ({
+            getEvents: () => [
+              mockTimelineNotification({
+                id: "$stale",
+                ts: sessionStart - 15 * 60 * 1000,
+                lifetime: 90_000,
+              }),
+            ],
+          }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(null),
+        remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    vi.setSystemTime(sessionStart + 5_000);
+    leave$.next("allOthersLeft");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["allOthersLeft"]);
+    expect(sendEvent).not.toHaveBeenCalled();
+    scope.end();
+  });
+
+  it("still tags an active ring notification as answered after a long call", async () => {
+    vi.useFakeTimers();
+    const sessionStart = Date.parse("2023-11-14T22:00:00.000Z");
+    vi.setSystemTime(sessionStart);
+
+    const scope = testScope();
+    const leave$ = new Subject<"allOthersLeft">();
+    const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!dm:example.org",
+          getLiveTimeline: () => ({
+            getEvents: () => [
+              mockTimelineNotification({
+                id: "$active-ring",
+                ts: sessionStart - 10_000,
+                lifetime: 90_000,
+              }),
+            ],
+          }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(null),
+        remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    // 45 minutes later (well past the 90s ring lifetime)
+    const endedAt = sessionStart + 45 * 60 * 1000;
+    vi.setSystemTime(endedAt);
+    leave$.next("allOthersLeft");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["allOthersLeft"]);
+    expect(sendEvent).toHaveBeenCalledWith(
+      "!dm:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      {
+        "m.relates_to": {
+          rel_type: "m.reference",
+          event_id: "$active-ring",
+        },
+        outcome: "answered",
+        answered_at: sessionStart,
+        ended_at: endedAt,
+      },
+    );
+    scope.end();
+  });
+
   it("does not emit on decline", async () => {
     const scope = testScope();
     const leave$ = new Subject<"decline">();
@@ -128,13 +429,7 @@ describe("observeCallOutcome", () => {
         room: {
           roomId: "!room:example.org",
           getLiveTimeline: () => ({
-            getEvents: () => [
-              {
-                getType: () => EventType.RTCNotification,
-                getSender: () => "@alice:example.org",
-                getId: () => "$notify",
-              },
-            ],
+            getEvents: () => [mockTimelineNotification({ id: "$notify" })],
           }),
         },
         leave$,
@@ -142,8 +437,9 @@ describe("observeCallOutcome", () => {
           new BehaviorSubject<CallNotificationWrapper | null>(
             mockNotification("$notify"),
           ),
-        remotePresent$: new BehaviorSubject(false),
+        remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
+        isDirectCall: true,
       }).pipe(toArray()),
     );
 
@@ -173,8 +469,9 @@ describe("observeCallOutcome", () => {
           new BehaviorSubject<CallNotificationWrapper | null>(
             mockNotification("$notify"),
           ),
-        remotePresent$: new BehaviorSubject(false),
+        remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
+        isDirectCall: true,
       }).pipe(toArray()),
     );
 

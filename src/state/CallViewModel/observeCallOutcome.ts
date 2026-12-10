@@ -7,7 +7,7 @@ Please see LICENSE in the repository root for full details.
 
 import { type MatrixClient } from "matrix-js-sdk";
 import { logger as rootLogger } from "matrix-js-sdk/lib/logger";
-import { concatMap, type Observable, type Subscription } from "rxjs";
+import { concatMap, map, type Observable, type Subscription } from "rxjs";
 import { type ObservableScope } from "@element-hq/matrixrtc-sdk";
 
 import {
@@ -25,9 +25,11 @@ export interface ObserveCallOutcomeProps {
   room: CallOutcomeRoom;
   leave$: Observable<CallLeaveReason>;
   sentCallNotification$: Observable<CallNotificationWrapper | null>;
-  /** Emits true once a remote RTC participant has been observed. */
-  remotePresent$: Observable<boolean>;
+  /** Emits current remote RTC memberships; own user's other devices are filtered out. */
+  remoteMembers$: Observable<ReadonlyArray<{ userId: string }>>;
   localUserId: string;
+  /** True only for Direct / 1:1 ringing calls; group calls never emit outcomes. */
+  isDirectCall: boolean;
 }
 
 /**
@@ -40,20 +42,33 @@ export function observeCallOutcome({
   room,
   leave$,
   sentCallNotification$,
-  remotePresent$,
+  remoteMembers$,
   localUserId,
+  isDirectCall,
 }: ObserveCallOutcomeProps): Observable<CallLeaveReason> {
+  if (!isDirectCall) return leave$;
+
   const logger = rootLogger.getChild("[CallOutcome]");
+  const sessionStartedAtMs = Date.now();
 
   let sentNotificationEventId: string | null = null;
   let wasAnswered = false;
   let answeredAtMs: number | null = null;
 
+  const remotePresent$ = remoteMembers$.pipe(
+    map((members) => members.some((member) => member.userId !== localUserId)),
+  );
+
   const tracking: Subscription[] = [];
   tracking.push(
     sentCallNotification$.subscribe((notification) => {
-      if (notification?.event_id)
+      if (
+        notification?.event_id &&
+        notification.notification_type === "ring" &&
+        notification.lifetime > 0
+      ) {
         sentNotificationEventId = notification.event_id;
+      }
     }),
   );
   tracking.push(
@@ -70,11 +85,13 @@ export function observeCallOutcome({
   return leave$.pipe(
     concatMap(async (leaveReason) => {
       const decision = decideCallOutcome({
+        isDirectCall,
         leaveReason,
         sentNotificationEventId,
         relatedNotificationEventId: findRelatedRtcNotificationEventId(
           room,
           localUserId,
+          sessionStartedAtMs,
         ),
         wasAnswered,
         answeredAtMs,

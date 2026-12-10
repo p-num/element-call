@@ -11,19 +11,77 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildCallOutcomeContent,
   CALL_OUTCOME_EVENT_TYPE,
+  type CallOutcomeTimelineEvent,
   decideCallOutcome,
   findRelatedRtcNotificationEventId,
+  MAX_RELATED_NOTIFICATION_AGE_MS,
   sendCallOutcomeEvent,
 } from "./CallOutcome";
 
+function timelineEvent({
+  type = EventType.RTCNotification,
+  sender = "@alice:example.org",
+  id = "$notify",
+  ts = 1_700_000_000_000,
+  content = { notification_type: "ring", lifetime: 90_000 } as Record<
+    string,
+    unknown
+  >,
+}: {
+  type?: string;
+  sender?: string | undefined;
+  id?: string | undefined;
+  ts?: number;
+  content?: Record<string, unknown>;
+} = {}): CallOutcomeTimelineEvent {
+  return {
+    getType: () => type,
+    getSender: () => sender,
+    getId: () => id,
+    getTs: () => ts,
+    getContent: () => content,
+  };
+}
+
 describe("decideCallOutcome", () => {
   const base = {
+    isDirectCall: true,
     sentNotificationEventId: "$notify" as string | null,
     relatedNotificationEventId: null as string | null,
     wasAnswered: false,
     answeredAtMs: null as number | null,
     endedAtMs: 1_700_000_120_000,
   };
+
+  it("never emits in non-direct (group) calls", () => {
+    expect(
+      decideCallOutcome({
+        ...base,
+        isDirectCall: false,
+        leaveReason: "timeout",
+      }),
+    ).toBeNull();
+    expect(
+      decideCallOutcome({
+        ...base,
+        isDirectCall: false,
+        leaveReason: "user",
+        wasAnswered: true,
+        answeredAtMs: 1_700_000_000_000,
+      }),
+    ).toBeNull();
+    expect(
+      decideCallOutcome({
+        ...base,
+        isDirectCall: false,
+        leaveReason: "allOthersLeft",
+        sentNotificationEventId: null,
+        relatedNotificationEventId: "$their-notify",
+        wasAnswered: true,
+        answeredAtMs: 1_700_000_000_000,
+      }),
+    ).toBeNull();
+  });
 
   it("skips declines so m.rtc.decline stays authoritative", () => {
     expect(decideCallOutcome({ ...base, leaveReason: "decline" })).toBeNull();
@@ -153,37 +211,127 @@ describe("buildCallOutcomeContent", () => {
 });
 
 describe("findRelatedRtcNotificationEventId", () => {
-  it("returns the latest notification from another user", () => {
+  const now = 1_700_000_100_000;
+
+  it("returns the latest active ring notification from another user", () => {
     const room = {
       getLiveTimeline: () => ({
         getEvents: () => [
-          {
-            getType: () => EventType.RTCNotification,
-            getSender: () => "@alice:example.org",
-            getId: () => "$old",
-          },
-          {
-            getType: () => EventType.RTCDecline,
-            getSender: () => "@bob:example.org",
-            getId: () => "$decline",
-          },
-          {
-            getType: () => EventType.RTCNotification,
-            getSender: () => "@alice:example.org",
-            getId: () => "$latest",
-          },
-          {
-            getType: () => EventType.RTCNotification,
-            getSender: () => "@me:example.org",
-            getId: () => "$mine",
-          },
+          timelineEvent({ id: "$old", ts: now - 40_000 }),
+          timelineEvent({
+            type: EventType.RTCDecline,
+            sender: "@bob:example.org",
+            id: "$decline",
+            ts: now - 25_000,
+          }),
+          timelineEvent({ id: "$latest", ts: now - 10_000 }),
+          timelineEvent({
+            sender: "@me:example.org",
+            id: "$mine",
+            ts: now - 5_000,
+          }),
+          timelineEvent({
+            id: "$group-notify",
+            ts: now - 2_000,
+            content: { notification_type: "notification", lifetime: 90_000 },
+          }),
         ],
       }),
     };
 
-    expect(findRelatedRtcNotificationEventId(room, "@me:example.org")).toBe(
-      "$latest",
-    );
+    expect(
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
+    ).toBe("$latest");
+  });
+
+  it("ignores non-ring notifications", () => {
+    const room = {
+      getLiveTimeline: () => ({
+        getEvents: () => [
+          timelineEvent({
+            id: "$group-notify",
+            ts: now - 5_000,
+            content: { notification_type: "notification", lifetime: 90_000 },
+          }),
+          timelineEvent({
+            id: "$missing-type",
+            ts: now - 3_000,
+            content: { lifetime: 90_000 },
+          }),
+        ],
+      }),
+    };
+
+    expect(
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
+    ).toBeNull();
+  });
+
+  it("rejects notifications whose lifetime expired before the session started", () => {
+    const room = {
+      getLiveTimeline: () => ({
+        getEvents: () => [
+          timelineEvent({
+            id: "$expired",
+            ts: now - 61_000,
+            content: { notification_type: "ring", lifetime: 60_000 },
+          }),
+        ],
+      }),
+    };
+
+    expect(
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
+    ).toBeNull();
+  });
+
+  it("caps excessive lifetime and rejects notifications older than the max recency window", () => {
+    const room = {
+      getLiveTimeline: () => ({
+        getEvents: () => [
+          timelineEvent({
+            id: "$ancient-huge-lifetime",
+            ts: now - MAX_RELATED_NOTIFICATION_AGE_MS - 1_000,
+            content: {
+              notification_type: "ring",
+              lifetime: 24 * 60 * 60 * 1000,
+            },
+          }),
+          timelineEvent({
+            id: "$ancient-no-lifetime",
+            ts: now - MAX_RELATED_NOTIFICATION_AGE_MS - 1_000,
+            content: { notification_type: "ring" },
+          }),
+        ],
+      }),
+    };
+
+    expect(
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
+    ).toBeNull();
+  });
+
+  it("rejects notifications with zero/negative lifetime or missing timestamp", () => {
+    const room = {
+      getLiveTimeline: () => ({
+        getEvents: () => [
+          timelineEvent({
+            id: "$zero-lifetime",
+            ts: now - 5_000,
+            content: { notification_type: "ring", lifetime: 0 },
+          }),
+          timelineEvent({
+            id: "$no-ts",
+            ts: 0,
+            content: { notification_type: "ring", lifetime: 90_000 },
+          }),
+        ],
+      }),
+    };
+
+    expect(
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
+    ).toBeNull();
   });
 
   it("returns null when none are present", () => {
@@ -193,7 +341,7 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
     expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org"),
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
     ).toBeNull();
   });
 });
