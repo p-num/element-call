@@ -44,6 +44,7 @@ type JoinDecision is Data:
 type MuteEvent is Data:
   Eligibility{available: Bool, forced: Bool, held: Bool}
   Set{control: Nat, enabled: Bool}
+  HostSet{enabled: Bool}
   Toggle{control: Nat}
   Attach{handler: Nat, track: Nat, seed: Maybe<&2, JoinDecision>}
   Detach{handler: Nat}
@@ -238,7 +239,7 @@ def choose(+s: Session, +enabled: Bool) -> Transition:
   retry = empty(entries) && needs_write(b, f, enabled)
   accept(replace_choice(changed || retry, s, enabled), enabled)
 
-def update_held_choice(change: Bool, +s: Session, +enabled: Bool) -> Transition:
+def replace_saved_choice(change: Bool, +s: Session, +enabled: Bool) -> Transition:
   match change:
     case False{}:
       accept(idle(s), enabled)
@@ -247,17 +248,22 @@ def update_held_choice(change: Bool, +s: Session, +enabled: Bool) -> Transition:
       +next = {Active{Decision{choice(enabled, True{}), 1n+rev}, a, snapshot(b), f, w} : Session}
       accept(Bool.pick(Transition, enabled, idle(next), protect(next, False{})), enabled)
 
-def held_choice(+s: Session, +enabled: Bool) -> Transition:
+def save_choice(+s: Session, +enabled: Bool) -> Transition:
   Active{Decision{intent, _}, _, _, _, _} = s
-  update_held_choice(Bool.xor(wants_on(intent), enabled), s, enabled)
+  replace_saved_choice(Bool.xor(wants_on(intent), enabled), s, enabled)
 
 def request(valid: Bool, +s: Session, +enabled: Bool) -> Transition:
   match valid:
     case True{}:
       Active{_, Access{_, _, held}, _, _, _} = s
-      Bool.pick(Transition, held, held_choice(s, enabled), choose(s, enabled))
+      Bool.pick(Transition, held, save_choice(s, enabled), choose(s, enabled))
     case False{}:
       idle(s)
+
+def host_request(+s: Session, +enabled: Bool) -> Transition:
+  Active{Decision{intent, _}, Access{eligible, _, _}, _, _, _} = s
+  revoke = Bool.not(enabled) && permission(intent)
+  Bool.pick(Transition, eligible, request(True{}, s, enabled), Bool.pick(Transition, revoke, save_choice(s, False{}), idle(s)))
 
 def lose(s: Session) -> Transition:
   Active{Decision{intent, rev}, Access{_, epoch, _}, b, _, Work{n, +entries, owed}} = s
@@ -516,6 +522,8 @@ def dispatch(event: MuteEvent, +s: Session) -> Transition:
     case Set{control, enabled}:
       Active{_, Access{eligible, epoch, _}, _, _, _} = s
       request(eligible && Nat.is_eq(epoch, control), s, enabled)
+    case HostSet{enabled}:
+      host_request(s, enabled)
     case Toggle{control}:
       Active{Decision{intent, _}, Access{eligible, epoch, +held}, _, Feedback{reported, _, unavailable}, Work{_, pending, _}} = s
       shown = Bool.pick(Bool, held, wants_on(intent), reported && Bool.not(unavailable))

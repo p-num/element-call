@@ -16,7 +16,7 @@ An arriving track receives Off immediately whenever admission is closed. Fresh O
 
 Native hold keeps existing choices and leaves eligible controls usable even when the device list is empty. The join plan and pending renderer writes cannot start capture while held. Hold and release retire earlier reporting authority. Outstanding writes stay tracked so late effects can still be corrected against the latest choice.
 
-The `view.intent` projection delivers the current eligible choice to SDK recovery before the renderer issues any effect. When native hold clears before enumeration catches up, the SDK keeps the saved On so it can recover the source. Capture commands still require eligibility. An explicit Off or forced mute revokes that retained intent. Device availability feedback belongs to the currently attached participation and source. An unavailable source displays Off without losing its accepted On. Recovery of that source updates the display without changing its saved choice.
+The `view.intent` projection delivers the current eligible choice to SDK recovery before the renderer issues any effect. When native hold clears before enumeration catches up, the SDK keeps the saved On so it can recover the source. Capture commands still require eligibility. A fresh Off from the host or a forced mute revokes the retained intent even before devices are available. An On still needs eligible devices after hold, and a stale UI action cannot revoke or enable capture. Device availability feedback belongs to the currently attached participation and source. An unavailable source displays Off without losing its accepted On. Recovery of that source updates the display without changing its saved choice.
 
 ## Publication and join ordering
 
@@ -37,7 +37,7 @@ node scripts/bend-mute-policy.mjs --generate
 node scripts/bend-mute-policy.mjs --verify
 ```
 
-Verification regenerates the committed module in a temporary directory and compares every byte. It then runs `PROOF.bend --verdict` and checks five compiling mutations of the actual policy. Letting an outstanding write delay a denied arrival breaks `off_preempts_publish`. Ignoring track incarnation breaks `returned_to_same_wrapper_needs_new_incarnation`. Discarding the usable stale publication return breaks `returned_track_gets_off_before_notification`. Allowing held publication breaks `hold_blocks_publish_but_keeps_saved_on`. Dropping intent before enumeration breaks `hold_release_retains_sdk_on_before_enumeration`.
+Verification regenerates the committed module in a temporary directory and compares every byte. It then runs `PROOF.bend --verdict` and checks six compiling mutations of the actual policy. Letting an outstanding write delay a denied arrival breaks `off_preempts_publish`. Ignoring track incarnation breaks `returned_to_same_wrapper_needs_new_incarnation`. Discarding the usable stale publication return breaks `returned_track_gets_off_before_notification`. Allowing held publication breaks `hold_blocks_publish_but_keeps_saved_on`. Dropping intent before enumeration breaks `hold_release_retains_sdk_on_before_enumeration`. Dropping an available host Off breaks `host_off_revokes_sdk_on_during_enumeration_gap`.
 
 `LAWS.bend` checks the production `step` and `view` across these transitions.
 

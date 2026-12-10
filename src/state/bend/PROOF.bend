@@ -413,3 +413,19 @@ def L.hold_off_cannot_reappear_during_enumeration_gap():
 
 def L.enumerating_after_hold_preserves_sdk_on():
   {==}
+
+
+def L.host_off_revokes_sdk_on_during_enumeration_gap():
+  {==}
+
+
+def L.host_on_does_not_bypass_missing_devices():
+  {==}
+
+
+def L.stale_renderer_set_cannot_override_retained_intent():
+  {==}
+
+
+def L.input_return_does_not_restore_revoked_sdk_on():
+  {==}

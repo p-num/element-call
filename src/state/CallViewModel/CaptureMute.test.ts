@@ -127,6 +127,55 @@ describe.each(["microphone", "camera"] as const)(
       await flushPromises();
     });
 
+    it("honors only a fresh host Off before post-hold enumeration", async () => {
+      const call = captureCall(source, {
+        initiallyEnabled: true,
+        prepare: (fixture) =>
+          captureJoinPlan(fixture.muteStates, fixture.mediaDevices, {}),
+      });
+      const staleSetter = call.mute.setEnabled$.value;
+      call.held$.next(true);
+      call.available$.next(new Map());
+      call.held$.next(false);
+      staleSetter?.(false);
+      expect(call.mute.captureIntent$.value).toBe(true);
+      const setFromHost = (enabled: boolean) => {
+        const reply = vi.fn();
+        call.deviceMute$.next({
+          data:
+            source === "microphone"
+              ? { audio_enabled: enabled }
+              : { video_enabled: enabled },
+          reply,
+        });
+        expect(reply).toHaveBeenCalledExactlyOnceWith({
+          audio_enabled: false,
+          video_enabled: false,
+        });
+      };
+      setFromHost(false);
+      expect(call.mute.captureIntent$.value).toBe(false);
+      expect(call.participation.setCaptureIntent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ source }),
+        false,
+      );
+      setFromHost(true);
+      expect(call.mute.captureIntent$.value).toBe(false);
+      call.available$.next(
+        new Map([["input", { type: "name", name: "Input" }]]),
+      );
+      expect(call.participation.publish).not.toHaveBeenCalled();
+      expect(call.mute.enabled$.value).toBe(false);
+      vi.mocked(call.participation.publish).mockImplementation(async () => {
+        call.tracks$.next([call.track]);
+        return Promise.resolve(call.track);
+      });
+      call.mute.setEnabled$.value?.(true);
+      await flushPromises();
+      expect(call.participation.publish).toHaveBeenCalledTimes(1);
+      expect(call.mute.enabled$.value).toBe(true);
+    });
+
     it("projects SDK recovery without rewriting accepted capture intent", async () => {
       const call = captureCall(source, {
         initiallyEnabled: true,

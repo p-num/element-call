@@ -550,7 +550,7 @@ function $choose(_s_0, _enabled_0) {
   return $accept($$replace_choice((_changed_0 || _retry_0), {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": __1, "binding": _b_0, "feedback": _f_0, "work": {$: "Work", "issued": __2, "pending": _entries_0, "repair": __3}}, _enabled_0), _enabled_0);
 }
 
-function $update_held_choice(_change_0, _s_0, _enabled_0) {
+function $replace_saved_choice(_change_0, _s_0, _enabled_0) {
   if (!_change_0) {
     return $accept($$idle(_s_0), _enabled_0);
   } else {
@@ -565,7 +565,7 @@ function $update_held_choice(_change_0, _s_0, _enabled_0) {
   }
 }
 
-function $held_choice(_s_0, _enabled_0) {
+function $save_choice(_s_0, _enabled_0) {
   const _t_0 = _s_0["decision"];
   const _intent_0 = _t_0["intent"];
   const __0 = _t_0["revision"];
@@ -574,7 +574,7 @@ function $held_choice(_s_0, _enabled_0) {
   const __3 = _s_0["feedback"];
   const __4 = _s_0["work"];
   const _x_0 = $$wants_on(_intent_0);
-  return $update_held_choice((_x_0 !== _enabled_0), {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": __1, "binding": __2, "feedback": __3, "work": __4}, _enabled_0);
+  return $replace_saved_choice((_x_0 !== _enabled_0), {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": __1, "binding": __2, "feedback": __3, "work": __4}, _enabled_0);
 }
 
 function $request(_valid_0, _s_0, _enabled_0) {
@@ -587,10 +587,25 @@ function $request(_valid_0, _s_0, _enabled_0) {
     const __3 = _s_0["binding"];
     const __4 = _s_0["feedback"];
     const __5 = _s_0["work"];
-    return $Bool_pick(_held_0, $$held_choice({$: "Active", "decision": __0, "access": {$: "Access", "eligible": __1, "epoch": __2, "held": _held_0}, "binding": __3, "feedback": __4, "work": __5}, _enabled_0), $$choose({$: "Active", "decision": __0, "access": {$: "Access", "eligible": __1, "epoch": __2, "held": _held_0}, "binding": __3, "feedback": __4, "work": __5}, _enabled_0));
+    return $Bool_pick(_held_0, $$save_choice({$: "Active", "decision": __0, "access": {$: "Access", "eligible": __1, "epoch": __2, "held": _held_0}, "binding": __3, "feedback": __4, "work": __5}, _enabled_0), $$choose({$: "Active", "decision": __0, "access": {$: "Access", "eligible": __1, "epoch": __2, "held": _held_0}, "binding": __3, "feedback": __4, "work": __5}, _enabled_0));
   } else {
     return $idle(_s_0);
   }
+}
+
+function $host_request(_s_0, _enabled_0) {
+  const _t_0 = _s_0["decision"];
+  const _intent_0 = _t_0["intent"];
+  const __0 = _t_0["revision"];
+  const _t_1 = _s_0["access"];
+  const _eligible_0 = _t_1["eligible"];
+  const __1 = _t_1["epoch"];
+  const __2 = _t_1["held"];
+  const __3 = _s_0["binding"];
+  const __4 = _s_0["feedback"];
+  const __5 = _s_0["work"];
+  const _revoke_0 = $$Bool_and($$Bool_not(_enabled_0), $$permission(_intent_0));
+  return $Bool_pick(_eligible_0, $$request(true, {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": __1, "held": __2}, "binding": __3, "feedback": __4, "work": __5}, _enabled_0), $$Bool_pick(_revoke_0, $$save_choice({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": __1, "held": __2}, "binding": __3, "feedback": __4, "work": __5}, false), $$idle({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": {$: "Access", "eligible": _eligible_0, "epoch": __1, "held": __2}, "binding": __3, "feedback": __4, "work": __5})));
 }
 
 function $lose(_s_0) {
@@ -1215,6 +1230,9 @@ function $dispatch(_event_0, _s_0) {
     const __3 = _s_0["feedback"];
     const __4 = _s_0["work"];
     return $request($$Bool_and(_eligible_0, $$Nat_is_eq(_epoch_0, _control_0)), {$: "Active", "decision": __0, "access": {$: "Access", "eligible": _eligible_0, "epoch": _epoch_0, "held": __1}, "binding": __2, "feedback": __3, "work": __4}, _enabled_0);
+  } else if (_event_0.$ === "HostSet") {
+    const _enabled_1 = _event_0["enabled"];
+    return $host_request(_s_0, _enabled_1);
   } else if (_event_0.$ === "Toggle") {
     const _control_1 = _event_0["control"];
     const _t_1 = _s_0["decision"];
@@ -1364,8 +1382,9 @@ const $$protect = $protect;
 const $$drain = $drain;
 const $$replace_choice = $replace_choice;
 const $$idle = $idle;
-const $$held_choice = $held_choice;
+const $$save_choice = $save_choice;
 const $$choose = $choose;
+const $$request = $request;
 const $$needs_restored_mute = $needs_restored_mute;
 const $$lose = $lose;
 const $$eligibility = $eligibility;
@@ -1413,9 +1432,10 @@ const $$authority = $authority;export default {
   "choice_feedback": run_lib((a0,a1,a2) => run_loop($choice_feedback(a0,a1,a2)), 3),
   "replace_choice": run_lib((a0,a1,a2) => run_loop($replace_choice(a0,a1,a2)), 3),
   "choose": run_lib((a0,a1) => run_loop($choose(a0,a1)), 2),
-  "update_held_choice": run_lib((a0,a1,a2) => run_loop($update_held_choice(a0,a1,a2)), 3),
-  "held_choice": run_lib((a0,a1) => run_loop($held_choice(a0,a1)), 2),
+  "replace_saved_choice": run_lib((a0,a1,a2) => run_loop($replace_saved_choice(a0,a1,a2)), 3),
+  "save_choice": run_lib((a0,a1) => run_loop($save_choice(a0,a1)), 2),
   "request": run_lib((a0,a1,a2) => run_loop($request(a0,a1,a2)), 3),
+  "host_request": run_lib((a0,a1) => run_loop($host_request(a0,a1)), 2),
   "lose": run_lib((a0) => run_loop($lose(a0)), 1),
   "needs_restored_mute": run_lib((a0,a1) => run_loop($needs_restored_mute(a0,a1)), 2),
   "restore": run_lib((a0) => run_loop($restore(a0)), 1),

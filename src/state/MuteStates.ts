@@ -100,18 +100,11 @@ export class MuteState<Label, Selected> {
     return mutePolicy.view(this.state).join;
   }
 
-  public requestEnabled(
+  public requestHostEnabled(
     enabled: boolean,
     acknowledge: (enabled: boolean) => void,
   ): void {
-    this.dispatch(
-      () => ({
-        $: "Set",
-        control: mutePolicy.view(this.state).control,
-        enabled,
-      }),
-      acknowledge,
-    );
+    this.dispatch({ $: "HostSet", enabled }, acknowledge);
   }
 
   public bindCapture({ source, publish, initialTrack, seed }: CaptureDriver): {
@@ -340,7 +333,7 @@ export class MuteStates {
           enabled: unknown,
         ): void => {
           if (typeof enabled !== "boolean") return;
-          mute.requestEnabled(enabled, (acknowledged) => {
+          mute.requestHostEnabled(enabled, (acknowledged) => {
             accepted[property] = acknowledged;
           });
         };

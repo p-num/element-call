@@ -548,3 +548,22 @@ law hold_off_cannot_reappear_during_enumeration_gap:
 
 law enumerating_after_hold_preserves_sdk_on:
   {accepted_intent(P.view(release(release_without_input(hold(joined(True{})))))) == True{} : Bool}
+
+
+def retained_sdk_on() -> P.State:
+  release_without_input(hold(joined(True{})))
+
+def host_off() -> P.State:
+  advance(retained_sdk_on(), P.HostSet{False{}})
+
+law host_off_revokes_sdk_on_during_enumeration_gap:
+  {accepted_intent(P.view(host_off())) == False{} : Bool}
+
+law host_on_does_not_bypass_missing_devices:
+  {accepted_intent(P.view(advance(host_off(), P.HostSet{True{}}))) == False{} : Bool}
+
+law stale_renderer_set_cannot_override_retained_intent:
+  {advance(retained_sdk_on(), P.Set{1n, False{}}) == retained_sdk_on() : P.State}
+
+law input_return_does_not_restore_revoked_sdk_on:
+  {accepted_intent(P.view(release(host_off()))) == False{} : Bool}

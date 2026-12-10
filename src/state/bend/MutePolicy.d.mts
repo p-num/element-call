@@ -22,6 +22,7 @@ export interface MuteJoinDecision {
 export type MuteEvent =
   | { $: "Eligibility"; available: boolean; forced: boolean; held: boolean }
   | { $: "Set"; control: number; enabled: boolean }
+  | { $: "HostSet"; enabled: boolean }
   | { $: "Toggle"; control: number }
   | {
       $: "Attach";
