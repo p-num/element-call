@@ -118,7 +118,7 @@ export class CallTelemetry {
   private participantsMax = 1;
   private sessionId: string | undefined;
   private hostAttemptId: string | undefined;
-  private hasHostMetadata = false;
+  private host: NativeCallHost | undefined;
   private readonly correlationReady = new Subject<void>();
   public readonly correlationReady$ = this.correlationReady.asObservable();
 
@@ -218,7 +218,7 @@ export class CallTelemetry {
     if (!this.canCorrelate()) return;
     this.sessionId = update.canonicalRoot;
     this.options.track({
-      ...this.supplementary(),
+      ...this.correlationSupplementary(),
       ...update,
       eventName: "CallCorrelation",
     });
@@ -320,7 +320,7 @@ export class CallTelemetry {
       return;
     this.invitationReported = true;
     this.options.track({
-      ...this.supplementary(),
+      ...this.correlationSupplementary(),
       eventName: "CallCorrelation",
       correlationKind: "invitation",
       invitationId: this.invitationId,
@@ -365,11 +365,12 @@ export class CallTelemetry {
             this.hostAttemptId !== hostAttemptId
           )
             return;
-          if (!this.hasHostMetadata && reply.host) {
-            this.hasHostMetadata = true;
+          const host = validNativeCallHost(reply.host);
+          if (this.host === undefined && host !== undefined) {
+            this.host = host;
             this.options.onHostAcknowledged?.({
               hostAttemptId,
-              host: reply.host,
+              host,
             });
           }
           if (this.hostAttemptId === undefined) {
@@ -379,6 +380,19 @@ export class CallTelemetry {
           }
         })
         .catch(() => {});
+  }
+
+  private correlationSupplementary(): TelemetryEvent {
+    return {
+      ...this.supplementary(),
+      ...(this.host === undefined
+        ? {}
+        : {
+            callPlatform: this.host.platform,
+            hostAppVersion: this.host.version,
+            hostAppBuild: this.host.build,
+          }),
+    };
   }
 
   private supplementary(): TelemetryEvent {
@@ -408,4 +422,23 @@ export class CallTelemetry {
   private isCurrent(): boolean {
     return this.options.isCurrent?.() !== false;
   }
+}
+
+function validNativeCallHost(
+  host: NativeCallHost | undefined,
+): NativeCallHost | undefined {
+  if (
+    host &&
+    (host.platform === "ios" || host.platform === "android") &&
+    typeof host.version === "string" &&
+    /^\d{1,8}(?:\.\d{1,8}){1,3}$/.test(host.version) &&
+    typeof host.build === "string" &&
+    /^\d{1,18}$/.test(host.build)
+  )
+    return {
+      platform: host.platform,
+      version: host.version,
+      build: host.build,
+    };
+  return undefined;
 }

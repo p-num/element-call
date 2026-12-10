@@ -8,6 +8,7 @@ Please see LICENSE in the repository root for full details.
 import {
   ConnectionState as LivekitConnectionState,
   type Room as LivekitRoom,
+  RoomEvent,
   type RemoteParticipant,
 } from "livekit-client";
 import fetchMock from "fetch-mock";
@@ -525,6 +526,104 @@ describe("createLivekitBackend", () => {
       );
       expect(remote?.connection.transport).toEqual(remoteTransport);
       expect(remote?.connection.serverName).toBe("sample.com");
+    });
+
+    it("retries room.startAudio() when playback was blocked during resuming and interruption returns to normal", async () => {
+      fetchMock.post(homeserverEndpoint, 404);
+      fetchMock.post(`${exampleServiceUrl}/delegate_delayed_leave`, 404);
+      const interrupted$ = new BehaviorSubject(false);
+      const b = createLivekitBackend(
+        testScope(),
+        {
+          roomId: "!room:example.org",
+          slotId: "m.call#ROOM",
+          ownMembershipIdentity: ownMemberMock,
+          interrupted$,
+          publish: [{ source: "microphone" }],
+          encryptionSystem: { kind: E2eeType.NONE },
+          mediaKeys$: NEVER,
+          timings: defaultSessionTimings,
+          logger,
+        },
+        { client },
+      );
+      const prepared = b.prepareLocalTransport(bothTransport);
+      const room = connections[0].connection.livekitRoom as LivekitRoom & {
+        canPlaybackAudio: boolean;
+        startAudio: ReturnType<typeof vi.fn>;
+        emit: (event: string, ...args: unknown[]) => void;
+      };
+      const micTrack = {
+        ...mockEmitter(),
+        isMuted: false,
+        isUpstreamPaused: false,
+        pauseUpstream: vi.fn(async () => {
+          micTrack.isUpstreamPaused = true;
+          await Promise.resolve();
+        }),
+        resumeUpstream: vi.fn(async () => {
+          micTrack.isUpstreamPaused = false;
+          await Promise.resolve();
+        }),
+      };
+      const micPub = {
+        track: micTrack,
+        source: "microphone",
+        trackSid: "TR_mic",
+        isMuted: false,
+        mute: vi.fn(),
+        unmute: vi.fn(),
+      };
+      Object.assign(room.localParticipant, {
+        getTrackPublication: () => micPub,
+        setMicrophoneEnabled: vi.fn(async () => Promise.resolve(micPub)),
+        unpublishTrack: vi.fn(async () => Promise.resolve(undefined)),
+      });
+      room.localParticipant.trackPublications.set("TR_mic", micPub as never);
+      await prepared;
+      b.local.setPublishing(true);
+      await flushPromises();
+
+      const recoverGate = Promise.withResolvers<void>();
+      vi.mocked(room.localParticipant.recoverCapture).mockReturnValueOnce(
+        recoverGate.promise,
+      );
+      room.canPlaybackAudio = true;
+      room.startAudio = vi.fn(async () => {
+        room.canPlaybackAudio = true;
+        room.emit(RoomEvent.AudioPlaybackStatusChanged, true);
+        await Promise.resolve();
+      });
+
+      // Enter interruption, then enter resuming while capture recovery is pending.
+      interrupted$.next(true);
+      b.local.setPublishing(false);
+      interrupted$.next(false);
+      b.local.setPublishing(true);
+      await flushPromises();
+      expect(b.local.interruption$?.value.kind).toBe("resuming");
+
+      // <audio>.play() rejects during resuming -> AudioPlaybackStatusChanged(false)
+      room.canPlaybackAudio = false;
+      room.emit(RoomEvent.AudioPlaybackStatusChanged, false);
+      expect(room.startAudio).not.toHaveBeenCalled();
+
+      // Recovery settles to normal -> room.startAudio() is retried automatically.
+      recoverGate.resolve();
+      await flushPromises();
+      expect(b.local.interruption$?.value.kind).toBe("normal");
+      expect(room.startAudio).toHaveBeenCalledOnce();
+      expect(room.canPlaybackAudio).toBe(true);
+
+      // If playback later becomes blocked while normal, AudioPlaybackStatusChanged(false)
+      // retries once without looping.
+      room.startAudio.mockClear();
+      room.startAudio.mockRejectedValueOnce(new Error("still blocked"));
+      room.canPlaybackAudio = false;
+      room.emit(RoomEvent.AudioPlaybackStatusChanged, false);
+      room.emit(RoomEvent.AudioPlaybackStatusChanged, false);
+      await flushPromises();
+      expect(room.startAudio).toHaveBeenCalledOnce();
     });
   });
 });

@@ -290,7 +290,7 @@ export function createLivekitLocalMedia({
             kind: "failed",
           };
           repairs.set(source, failed);
-          if (outcome === "failed") {
+          if (outcome === "failed" || outcome === "timeout") {
             failed.stopObserving = publisher.observeRecoveredCapture(
               source,
               () => {

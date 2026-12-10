@@ -569,16 +569,31 @@ export function createCallViewModel$(
   followMuteState(scope, muteStates.video, camera$, "camera");
 
   // The device the user picked follows onto the track as it is made and as the
-  // choice changes; the SDK does not watch the settings itself
+  // choice changes; the SDK does not watch the settings itself. Skip while
+  // interrupted or resuming so Bluetooth/AirPods devicechange events cannot
+  // cancel pendingRecovery or kill its delayed retry timer, then re-apply once
+  // interruption$ returns to normal (or this source is ready).
   const followDevice = (
     track$: Behavior<LocalMediaTrack | undefined>,
     device: MediaDevice<unknown, { id: string }>,
     source: "microphone" | "camera",
   ): void => {
-    combineLatest([track$, device.selected$])
+    combineLatest([
+      track$,
+      device.selected$,
+      rtcParticipation.interruption$.pipe(
+        map(
+          (state) =>
+            state.kind === "normal" ||
+            (state.kind === "unavailable" &&
+              state.ready?.includes(source) === true),
+        ),
+        distinctUntilChanged(),
+      ),
+    ])
       .pipe(scope.bind())
-      .subscribe(([track, selected]) => {
-        if (track === undefined || selected === undefined) return;
+      .subscribe(([track, selected, canSwitch]) => {
+        if (!canSwitch || track === undefined || selected === undefined) return;
         track.setDevice(selected.id).catch((e) => {
           logger.error(`Failed to switch the ${source} device`, e);
         });

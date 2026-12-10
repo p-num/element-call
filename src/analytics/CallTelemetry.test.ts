@@ -127,6 +127,9 @@ describe("call telemetry attempt", () => {
       events.find((event) => event.eventName === "CallCorrelation"),
     ).toMatchObject({
       attemptId: hostAttemptId,
+      callPlatform: "web",
+      hostAppVersion: "host.2",
+      hostAppBuild: "3",
       eventSource: "component",
       sequence: 1,
     });
@@ -151,6 +154,96 @@ describe("call telemetry attempt", () => {
         ([report]) => report.componentAttemptId === attemptId,
       ),
     ).toBe(true);
+  });
+
+  it("propagates validated native host metadata onto embedded CallCorrelation events while preserving web/unknown when unacknowledged", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    const onHostAcknowledged = vi.fn();
+    const bridge = vi.fn().mockResolvedValue({
+      hostAttemptId,
+      host: { platform: "ios", version: "1.3.20", build: "86" },
+    });
+    const { call, events } = fixture({
+      hostAppVersion: "unknown",
+      hostAppBuild: "unknown",
+      lifecycleOwner: "host",
+      reportLifecycle: bridge,
+      onHostAcknowledged,
+    });
+    await call.invitationSent("$fixture-invite");
+    await Promise.resolve();
+    const digest = "b".repeat(64);
+    call.correlation({
+      correlationKind: "binding",
+      participationId: digest,
+      canonicalRoot: digest,
+    });
+    call.connection(true);
+    call.end();
+
+    expect(onHostAcknowledged).toHaveBeenCalledExactlyOnceWith({
+      hostAttemptId,
+      host: { platform: "ios", version: "1.3.20", build: "86" },
+    });
+    const correlations = events.filter(
+      (event) => event.eventName === "CallCorrelation",
+    );
+    expect(correlations).toHaveLength(2);
+    for (const correlation of correlations) {
+      expect(correlation).toMatchObject({
+        attemptId: hostAttemptId,
+        callPlatform: "ios",
+        hostAppVersion: "1.3.20",
+        hostAppBuild: "86",
+      });
+    }
+    // Native-compatible events keep component identity and web platform.
+    expect(
+      events
+        .filter((event) =>
+          [
+            "CallJoinAttempted",
+            "CallJoinOutcome",
+            "CallParticipationEnded",
+          ].includes(event.eventName),
+        )
+        .every(
+          (event) =>
+            event.attemptId === attemptId && event.callPlatform === "web",
+        ),
+    ).toBe(true);
+  });
+
+  it("preserves web/unknown on CallCorrelation when host metadata is invalid", async () => {
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    const onHostAcknowledged = vi.fn();
+    const { call, events } = fixture({
+      hostAppVersion: "unknown",
+      hostAppBuild: "unknown",
+      lifecycleOwner: "host",
+      reportLifecycle: vi.fn().mockResolvedValue({
+        hostAttemptId,
+        host: { platform: "ios", version: "private-url", build: "86" },
+      }),
+      onHostAcknowledged,
+    });
+    await Promise.resolve();
+    const digest = "c".repeat(64);
+    call.correlation({
+      correlationKind: "binding",
+      participationId: digest,
+      canonicalRoot: digest,
+    });
+    expect(onHostAcknowledged).not.toHaveBeenCalled();
+    expect(
+      events.find((event) => event.eventName === "CallCorrelation"),
+    ).toMatchObject({
+      attemptId: hostAttemptId,
+      callPlatform: "web",
+      hostAppVersion: "unknown",
+      hostAppBuild: "unknown",
+    });
   });
 
   it.each([undefined, { hostAttemptId: "private-raw-id" }])(

@@ -32,6 +32,7 @@ beforeEach(() => {
     permissions: { query },
   });
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   visibility = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(
     () => visibility,
@@ -1588,6 +1589,210 @@ it("aborts immediately during the bounded Apple-mobile retry wait", async () => 
 
   await vi.advanceTimersByTimeAsync(3000);
   expect(acquire).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["iPhone", "audio"],
+  ["iPad", "audio"],
+  ["iPhone", "video"],
+  ["iPad", "video"],
+])(
+  "awaits the bounded Apple-mobile retry on %s when restarted %s capture is browser-muted",
+  async (platform, kind) => {
+    vi.useFakeTimers();
+    const f = await publishThroughRoom(kind);
+    navigator.userAgent =
+      platform === "iPad"
+        ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15"
+        : "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/23A";
+    navigator.maxTouchPoints = 5;
+    await browserMute(f);
+
+    const mutedAttempts = kind === "audio" ? 2 : 1;
+    const mutedCaptures = Array.from({ length: mutedAttempts }, () => {
+      const muted = new Capture(kind, { width: 640, height: 360 });
+      muted.muted = true;
+      return muted;
+    });
+    const healthy = new Capture(kind, { width: 640, height: 360 });
+    for (const muted of mutedCaptures)
+      acquire.mockResolvedValueOnce(new Stream([muted]));
+    acquire.mockResolvedValueOnce(new Stream([healthy]));
+
+    let settled = false;
+    const controller = new AbortController();
+    const repair = f.participant
+      .recoverCapture(f.track.source, controller.signal)
+      .finally(() => {
+        settled = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
+    expect(acquire).toHaveBeenCalledTimes(mutedAttempts);
+
+    await vi.advanceTimersByTimeAsync(1);
+    if (kind === "video") {
+      // jsdom does not fire video loadeddata, so advance past waitForFirstVideoFrame.
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await repair;
+    expect(settled).toBe(true);
+    expect(acquire).toHaveBeenCalledTimes(mutedAttempts + 1);
+    for (const muted of mutedCaptures) expect(muted.readyState).toBe("ended");
+    expect(f.primary.track).toBe(healthy);
+    expect(f.track.mediaStreamTrack).toBe(healthy);
+    expect(f.track.needsCaptureRepair).toBe(false);
+  },
+);
+
+it("reports TrackInvalidError only after the bounded Apple-mobile retry after a browser-muted capture also fails", async () => {
+  vi.useFakeTimers();
+  const f = await publishThroughRoom("video");
+  navigator.userAgent =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/23A";
+  navigator.maxTouchPoints = 5;
+  await browserMute(f);
+
+  acquire.mockImplementation(async () => {
+    const muted = new Capture("video", { width: 640, height: 360 });
+    muted.muted = true;
+    return Promise.resolve(new Stream([muted]));
+  });
+
+  let outcome;
+  const controller = new AbortController();
+  const repair = f.participant
+    .recoverCapture(Track.Source.Camera, controller.signal)
+    .then(
+      () => {
+        outcome = "resolved";
+      },
+      (error) => {
+        outcome = error;
+      },
+    );
+
+  await vi.advanceTimersByTimeAsync(999);
+  expect(outcome).toBeUndefined();
+  expect(acquire).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(1);
+  await repair;
+  expect(acquire).toHaveBeenCalledTimes(2);
+  expect(outcome).toBeInstanceOf(Error);
+  expect(outcome.message).toContain("camera");
+});
+
+it("aborts immediately during the bounded Apple-mobile retry wait after a browser-muted capture", async () => {
+  vi.useFakeTimers();
+  const f = await publishThroughRoom("video");
+  navigator.userAgent =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/23A";
+  navigator.maxTouchPoints = 5;
+  await browserMute(f);
+
+  acquire.mockImplementation(async () => {
+    const muted = new Capture("video", { width: 640, height: 360 });
+    muted.muted = true;
+    return Promise.resolve(new Stream([muted]));
+  });
+
+  const controller = new AbortController();
+  const repair = f.participant.recoverCapture(
+    Track.Source.Camera,
+    controller.signal,
+  );
+  const revoked = expectRevoked(repair);
+
+  await vi.advanceTimersByTimeAsync(300);
+  expect(acquire).toHaveBeenCalledTimes(1);
+  controller.abort();
+  await revoked;
+
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(acquire).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [
+    "OverconstrainedError",
+    { deviceId: { exact: "rotated-cam" }, facingMode: "user" },
+    { facingMode: "user" },
+  ],
+  [
+    "NotFoundError",
+    { deviceId: { exact: "rotated-cam" }, facingMode: "environment" },
+    { facingMode: "environment" },
+  ],
+  ["OverconstrainedError", { deviceId: { exact: "rotated-cam" } }, true],
+  ["NotFoundError", { deviceId: "rotated-cam" }, true],
+])(
+  "retries LocalVideoTrack recovery without deviceId constraint after %s (%j)",
+  async (errorName, constraints, expectedFallbackVideo) => {
+    vi.useFakeTimers();
+    const room = roomFixture();
+    const raw = new Capture("video", { width: 640, height: 360 });
+    raw.getConstraints = () => constraints;
+    const track = new LocalVideoTrack(raw, constraints, false);
+    tracks.push(track);
+    await room.localParticipant.publishTrack(track, {
+      source: Track.Source.Camera,
+      simulcast: false,
+    });
+    await browserMute({ raw });
+
+    const healthy = new Capture("video", { width: 640, height: 360 });
+    acquire
+      .mockRejectedValueOnce(new DOMException("rotated device", errorName))
+      .mockResolvedValueOnce(new Stream([healthy]));
+
+    await room.localParticipant.recoverCapture(Track.Source.Camera);
+
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(acquire).toHaveBeenNthCalledWith(1, {
+      audio: false,
+      video: constraints,
+    });
+    expect(acquire).toHaveBeenNthCalledWith(2, {
+      audio: false,
+      video: expectedFallbackVideo,
+    });
+    expect(track.sender.track).toBe(healthy);
+    expect(track.mediaStreamTrack).toBe(healthy);
+    expect(track.constraints.deviceId).toBeUndefined();
+    expect(track.needsCaptureRepair).toBe(false);
+  },
+);
+
+it("does not fall back without deviceId when video recovery is revoked before OverconstrainedError settles", async () => {
+  vi.useFakeTimers();
+  const room = roomFixture();
+  const raw = new Capture("video", { width: 640, height: 360 });
+  const constraints = { deviceId: { exact: "rotated-cam" } };
+  raw.getConstraints = () => constraints;
+  const track = new LocalVideoTrack(raw, constraints, false);
+  tracks.push(track);
+  await room.localParticipant.publishTrack(track, {
+    source: Track.Source.Camera,
+    simulcast: false,
+  });
+  await browserMute({ raw });
+
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  acquire.mockImplementationOnce(() => {
+    entered.resolve();
+    return pending.promise;
+  });
+
+  const repair = room.localParticipant.recoverCapture(Track.Source.Camera);
+  const revoked = expectRevoked(repair);
+  await entered.promise;
+  room.localParticipant.setCaptureAllowed(false);
+  pending.reject(new DOMException("rotated device", "OverconstrainedError"));
+  await revoked;
+  expect(acquire).toHaveBeenCalledTimes(1);
 });
 
 async function browserMute({ raw }) {

@@ -38,6 +38,7 @@ import {
   observeCallTelemetry,
 } from "./CallTelemetry";
 import { CallTelemetry, type TelemetryEvent } from "../analytics/CallTelemetry";
+import { projectCallEvent } from "../analytics/CallEventProjection";
 import { participationDigest } from "../analytics/ParticipationGraph";
 import { Anonymity, PosthogAnalytics } from "../analytics/PosthogAnalytics";
 import { nullHostBridge } from "../HostBridge";
@@ -434,6 +435,71 @@ describe("host call telemetry capability", () => {
     expect(
       events.filter((event) => event.eventName === "CallLifecycle"),
     ).toHaveLength(2);
+  });
+
+  it("propagates acknowledged native host metadata onto embedded CallCorrelation events through projection", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const events: TelemetryEvent[] = [];
+    vi.spyOn(PosthogAnalytics.instance, "callLifetime").mockReturnValue(
+      () => true,
+    );
+    vi.spyOn(PosthogAnalytics.instance, "getAnonymity").mockReturnValue(
+      Anonymity.Pseudonymous,
+    );
+    vi.spyOn(PosthogAnalytics.instance, "trackCallEvent").mockImplementation(
+      (event) => {
+        events.push(event);
+      },
+    );
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    const notifyCallTelemetry = vi.fn().mockResolvedValue({
+      hostAttemptId,
+      host: { platform: "android", version: "2.4.1", build: "412" },
+    });
+    const telemetry = createCallTelemetry(
+      { getAccountData: () => undefined } as never,
+      mockMatrixRoom({}),
+      { ...nullHostBridge, notifyCallTelemetry },
+      true,
+    );
+    await telemetry.invitationSent("$invite-event");
+    await flushPromises();
+    const digest = "d".repeat(64);
+    telemetry.correlation({
+      correlationKind: "binding",
+      participationId: digest,
+      canonicalRoot: digest,
+    });
+    const correlations = events.filter(
+      (event) => event.eventName === "CallCorrelation",
+    );
+    expect(correlations).toHaveLength(2);
+    for (const correlation of correlations) {
+      expect(correlation).toMatchObject({
+        attemptId: hostAttemptId,
+        callPlatform: "android",
+        hostAppVersion: "2.4.1",
+        hostAppBuild: "412",
+      });
+      const projected = projectCallEvent(
+        {
+          event: correlation.eventName,
+          uuid: "12345678-1234-4234-8234-123456789abc",
+          timestamp: new Date(),
+          properties: correlation,
+        },
+        true,
+      );
+      expect(projected?.properties).toMatchObject({
+        attemptId: hostAttemptId,
+        callPlatform: "android",
+        hostAppVersion: "2.4.1",
+        hostAppBuild: "412",
+      });
+    }
   });
 });
 

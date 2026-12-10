@@ -1,15 +1,18 @@
 diff --git a/dist/livekit-client.esm.mjs b/dist/livekit-client.esm.mjs
-index c7cfff9..835b884 100644
+index c7cfff93386e50d7f968e14537001a21efe9438a..99fe79afc7dc7d79d8241141caf2d1fa40683859 100644
 --- a/dist/livekit-client.esm.mjs
 +++ b/dist/livekit-client.esm.mjs
-@@ -22974,4 +22974,6 @@ class LocalTrack extends Track {
+@@ -22973,6 +22973,8 @@ class LocalTrack extends Track {
+   }
    /** @internal */
    set sender(sender) {
 +    if (this._sender !== sender)
 +      this.revokeCapture('sender changed');
      this._sender = sender;
    }
-@@ -22995,21 +22997,44 @@ class LocalTrack extends Track {
+   get constraints() {
+@@ -22994,23 +22996,46 @@ class LocalTrack extends Track {
+     super(mediaTrack, kind, loggerOptions);
      this.manuallyStopped = false;
      this.pendingDeviceChange = false;
 -    this._isUpstreamPaused = false;
@@ -70,14 +73,18 @@ index c7cfff9..835b884 100644
 +  };
      this.reacquireTrack = false;
      this.providedByUser = userProvidedTrack;
-@@ -23049,5 +23074,5 @@ class LocalTrack extends Track {
+     this.muteLock = new _();
+@@ -23048,7 +23073,7 @@ class LocalTrack extends Track {
+     return undefined;
    }
    get isUpstreamPaused() {
 -    return this._isUpstreamPaused;
 +    return this.pauseReasons.size > 0;
    }
    get isUserProvided() {
-@@ -23058,6 +23083,8 @@ class LocalTrack extends Track {
+     return this.providedByUser;
+@@ -23057,8 +23082,10 @@ class LocalTrack extends Track {
+     return this.manuallyStopped;
    }
    get mediaStreamTrack() {
 -    var _a, _b;
@@ -88,7 +95,9 @@ index c7cfff9..835b884 100644
 +    return output && output !== this.discardedProcessorOutput ? output : this._mediaStreamTrack;
    }
    get isLocal() {
-@@ -23071,44 +23098,33 @@ class LocalTrack extends Track {
+     return true;
+@@ -23070,77 +23097,107 @@ class LocalTrack extends Track {
+   getSourceTrackSettings() {
      return this._mediaStreamTrack.getSettings();
    }
 -  setMediaStreamTrack(newTrack, force, isUnmuting) {
@@ -160,7 +169,8 @@ index c7cfff9..835b884 100644
 +        await processor.restart({
            track: newTrack,
            kind: this.kind,
-@@ -23117,29 +23133,70 @@ class LocalTrack extends Track {
+           element: this.processorElement,
+           // audio processors need the context they were initialised with in order to rebuild
            // their graph, omitting it here would leave them without one
            audioContext: this.audioContext,
 -          localTrack: this
@@ -229,8 +239,7 @@ index c7cfff9..835b884 100644
 +        for (const candidate of recovery.candidates)
 +          candidate.enabled = newTrack.enabled;
 +        recovery.candidates.clear();
-       }
--      yield this.onMediaStreamTrackChanged();
++      }
 +      this.mediaStream = new MediaStream([newTrack]);
 +      newTrack.addEventListener('ended', this.handleEnded);
 +      newTrack.addEventListener('mute', this.handleTrackMuteEvent);
@@ -240,14 +249,17 @@ index c7cfff9..835b884 100644
 +      this.cancelCaptureRecovery(true);
 +      if (this.pauseReasons.delete('capture') && !held) {
 +        this.emit(TrackEvent.UpstreamResumed, this);
-+      }
+       }
+-      yield this.onMediaStreamTrackChanged();
 +      this.attachedElements.forEach((el) => attachToElement(outgoing, el));
      });
 +    if (this._mediaStreamTrack === newTrack)
 +      await this.onMediaStreamTrackChanged();
    }
    /**
-@@ -23236,33 +23293,34 @@ class LocalTrack extends Track {
+    * Hook invoked after the underlying MediaStreamTrack has been swapped and the processor has
+@@ -23235,35 +23292,36 @@ class LocalTrack extends Track {
+       return this;
      });
    }
 -  replaceTrack(track, userProvidedOrOptions) {
@@ -310,7 +322,9 @@ index c7cfff9..835b884 100644
 +    return this;
    }
    /**
-@@ -23278,89 +23336,252 @@ class LocalTrack extends Track {
+    * Hook invoked after the MediaStreamTrack on the sender has been swapped
+@@ -23277,115 +23335,297 @@ class LocalTrack extends Track {
+       // recompute sender encoding parameters.
      });
    }
 -  restart(constraints, isUnmuting) {
@@ -347,7 +361,10 @@ index c7cfff9..835b884 100644
 +        video: false,
 +      };
 +      if (this.kind === Track.Kind.Video) {
-+        streamConstraints.video = deviceId || facingMode ? { deviceId, facingMode } : true;
++        streamConstraints.video =
++          deviceId || facingMode
++            ? { ...(deviceId ? { deviceId } : {}), ...(facingMode ? { facingMode } : {}) }
++            : true;
 +      }
 +      else {
 +        streamConstraints.audio = deviceId ? { deviceId, ...otherConstraints } : true;
@@ -433,14 +450,11 @@ index c7cfff9..835b884 100644
 -        if (this.manuallyStopped) {
 -          this.log.warn('track was stopped during a restart, stopping restarted track', this.logContext);
 -          this.stop();
--        }
--        unlock();
 +        if (recovery && (!recovery.current() || recovery.canStartCapture?.() === false))
 +          return;
 +        this.assertCaptureCurrent(revision);
 +        mediaStream = await navigator.mediaDevices.getUserMedia(streamConstraints);
-       }
--    });
++      }
 +      catch (e) {
 +        markDeviceAcquisitionFailure(e);
 +        throw e;
@@ -449,8 +463,12 @@ index c7cfff9..835b884 100644
 +      try {
 +        newTrack.enabled = false;
 +        candidates.add(newTrack);
-+        if (newTrack.muted)
-+          throw new TrackInvalidError('New capture is browser-muted');
++        if (newTrack.muted) {
++          const error = new TrackInvalidError('New capture is browser-muted');
++          markDeviceAcquisitionFailure(error);
++          throw error;
+         }
+-        unlock();
 +        if (!attempt.candidatesAreLive())
 +          return;
 +        if (this.kind === Track.Kind.Video)
@@ -460,7 +478,8 @@ index c7cfff9..835b884 100644
 +        await this.setMediaStreamTrack(newTrack, false, isUnmuting, attempt);
 +        if (this._mediaStreamTrack !== newTrack)
 +          return;
-+      }
+       }
+-    });
 +      finally {
 +        if (this._mediaStreamTrack !== newTrack)
 +          this.discardCaptureCandidates(candidates);
@@ -484,7 +503,14 @@ index c7cfff9..835b884 100644
 +    }
 +  }
 +  async recoverCapture(recovery, deviceId) {
-+    const constraints = deviceId ? { ...this._constraints, deviceId } : this._constraints;
++    let constraints;
++    if (deviceId === null) {
++      const { deviceId: _deviceId, ...rest } = this._constraints;
++      constraints = rest;
++    }
++    else {
++      constraints = deviceId ? { ...this._constraints, deviceId } : this._constraints;
++    }
 +    if (await this.restart(constraints, false, recovery))
 +      await this.onCaptureRestarted();
 +  }
@@ -519,8 +545,11 @@ index c7cfff9..835b884 100644
 +        if (capture.readyState === 'live' && !capture.muted && !this.reacquireTrack)
 +          throw error;
 +        this.log.warn('could not restart ended track', this.logContext);
-+        if (retrySpent || !eligible() || !isDeviceAcquisitionFailure(error) ||
-+          typeof error !== 'object' || !error || !('name' in error) || error.name !== 'NotReadableError')
++        const retryable =
++          isDeviceAcquisitionFailure(error) &&
++          ((typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotReadableError') ||
++            (error instanceof TrackInvalidError && error.message === 'New capture is browser-muted'));
++        if (retrySpent || !eligible() || !retryable)
 +          return;
 +        retrySpent = true;
 +        const deadline = performance.now() + 2500;
@@ -640,7 +669,7 @@ index c7cfff9..835b884 100644
 +    this.setCaptureMediaEnabled(this.captureAllowed && !muted);
      this.emit(muted ? TrackEvent.Muted : TrackEvent.Unmuted, this);
    }
-@@ -23368,23 +23589,26 @@ class LocalTrack extends Track {
+   get needsReAcquisition() {
      return this._mediaStreamTrack.readyState !== 'live' || this._mediaStreamTrack.muted || !this._mediaStreamTrack.enabled || this.reacquireTrack;
    }
 -  handleAppVisibilityChanged() {
@@ -684,7 +713,9 @@ index c7cfff9..835b884 100644
 +    this.debouncedTrackMuteHandler.cancel('stop');
      this.manuallyStopped = true;
      super.stop();
-@@ -23394,8 +23618,6 @@ class LocalTrack extends Track {
+     this._mediaStreamTrack.removeEventListener('ended', this.handleEnded);
+@@ -23393,10 +23633,8 @@ class LocalTrack extends Track {
+     this._mediaStreamTrack.removeEventListener('unmute', this.handleTrackUnmuteEvent);
      // `stop` is synchronous, so we can't await the teardown of the processor here.
      // make sure a failing teardown doesn't surface as an unhandled rejection.
 -    (_a = this.processor) === null || _a === void 0 ? void 0 : _a.destroy().catch(error => {
@@ -695,7 +726,9 @@ index c7cfff9..835b884 100644
 +      this.log.error('failed to destroy processor', { ...this.logContext, error });
      });
      this.processor = undefined;
-@@ -23407,51 +23629,85 @@ class LocalTrack extends Track {
+   }
+@@ -23406,53 +23644,87 @@ class LocalTrack extends Track {
+    * the server.
     * this API is unsupported on Safari < 12 due to a bug
     **/
 -  pauseUpstream() {
@@ -822,14 +855,18 @@ index c7cfff9..835b884 100644
 +        await sender.replaceTrack(track);
        }
      });
-@@ -23541,5 +23797,5 @@ class LocalTrack extends Track {
+   }
+@@ -23540,7 +23812,7 @@ class LocalTrack extends Track {
+                 attachToElement(_this3.processor.processedTrack, el);
                }
              }
 -            yield (_a = _this3.sender) === null || _a === void 0 ? void 0 : _a.replaceTrack(_this3.processor.processedTrack);
 +            yield _this3.bindProcessorTrack(_this3.sender, _this3.processor.processedTrack);
            }
            _this3.emit(TrackEvent.TrackProcessorUpdate, _this3.processor);
-@@ -23651,4 +23907,91 @@ class LocalTrack extends Track {
+         } finally {
+@@ -23650,6 +23922,93 @@ class LocalTrack extends Track {
+     var _a;
      return (_a = this.localTrackRecorder) === null || _a === void 0 ? void 0 : _a.mimeType;
    }
 +  setCaptureAllowed(allowed) {
@@ -921,7 +958,9 @@ index c7cfff9..835b884 100644
 +  }
  }class LocalAudioTrack extends LocalTrack {
    /**
-@@ -23704,53 +24047,36 @@ class LocalTrack extends Track {
+    * boolean indicating whether enhanced noise cancellation is currently being used on this track
+@@ -23703,55 +24062,38 @@ class LocalTrack extends Track {
+     this.audioContext = audioContext;
      this.checkForSilence();
    }
 -  mute() {
@@ -1004,7 +1043,9 @@ index c7cfff9..835b884 100644
 +    }
    }
    restartTrack(options) {
-@@ -23780,15 +24106,9 @@ class LocalTrack extends Track {
+     return __awaiter(this, void 0, void 0, function* () {
+@@ -23779,17 +24121,11 @@ class LocalTrack extends Track {
+       }
      });
    }
 -  restart(constraints, isUnmuting) {
@@ -1024,35 +1065,45 @@ index c7cfff9..835b884 100644
 +    return track;
    }
    /* @internal */
-@@ -23858,5 +24178,5 @@ class LocalTrack extends Track {
+   startMonitor() {
+@@ -23857,7 +24193,7 @@ class LocalTrack extends Track {
+         yield processor.init(processorOptions);
          this.processor = processor;
          if (this.processor.processedTrack) {
 -          yield (_a = this.sender) === null || _a === void 0 ? void 0 : _a.replaceTrack(this.processor.processedTrack);
 +          yield this.bindProcessorTrack(this.sender, this.processor.processedTrack);
            this.observeProcessedTrack(this.processor.processedTrack);
          }
-@@ -23926,5 +24246,5 @@ class LocalTrack extends Track {
+         this.emit(TrackEvent.TrackProcessorUpdate, this.processor);
+@@ -23925,7 +24261,7 @@ class LocalTrack extends Track {
+           localTrack: this
          });
          if (this.processor.processedTrack) {
 -          yield (_a = this.sender) === null || _a === void 0 ? void 0 : _a.replaceTrack(this.processor.processedTrack);
 +          yield this.bindProcessorTrack(this.sender, this.processor.processedTrack);
            this.observeProcessedTrack(this.processor.processedTrack);
          }
-@@ -24149,5 +24469,5 @@ function computeStartTargetBitrate(codec, options, encodings) {
+         this.emit(TrackEvent.TrackProcessorUpdate, this.processor);
+@@ -24148,7 +24484,7 @@ function computeStartTargetBitrate(codec, options, encodings) {
+     return sum + ((_a = enc.maxBitrate) !== null && _a !== void 0 ? _a : 0);
    }, 0);
  }
 -function computeTrackBackupEncodings(track, videoCodec, opts) {
 +function computeTrackBackupEncodings(track, videoCodec, opts, dimensions) {
    var _a, _b, _c, _d;
    // backupCodec should not be true anymore, default codec is set in LocalParticipant.publish
-@@ -24165,5 +24485,5 @@ function computeTrackBackupEncodings(track, videoCodec, opts) {
+   if (!opts.backupCodec || opts.backupCodec === true || opts.backupCodec.codec === opts.videoCodec) {
+@@ -24164,7 +24500,7 @@ function computeTrackBackupEncodings(track, videoCodec, opts) {
+   opts.videoCodec = videoCodec;
    // use backup encoding setting as videoEncoding for backup codec publishing
    opts.videoEncoding = opts.backupCodec.encoding;
 -  const settings = track.mediaStreamTrack.getSettings();
 +  const settings = dimensions ?? track.mediaStreamTrack.getSettings();
    const width = (_a = settings.width) !== null && _a !== void 0 ? _a : (_b = track.dimensions) === null || _b === void 0 ? void 0 : _b.width;
    const height = (_c = settings.height) !== null && _c !== void 0 ? _c : (_d = track.dimensions) === null || _d === void 0 ? void 0 : _d.height;
-@@ -24349,5 +24669,9 @@ class LocalVideoTrack extends LocalTrack {
+   // disable simulcast for screenshare backup codec since L1Tx is used by primary codec
+@@ -24348,7 +24684,11 @@ class LocalVideoTrack extends LocalTrack {
+     return this._sender;
    }
    set sender(sender) {
 -    this._sender = sender;
@@ -1063,13 +1114,17 @@ index c7cfff9..835b884 100644
 +    super.sender = sender;
      if (this.degradationPreference) {
        this.setDegradationPreference(this.degradationPreference);
-@@ -24365,4 +24689,5 @@ class LocalVideoTrack extends LocalTrack {
+     }
+@@ -24364,6 +24704,7 @@ class LocalVideoTrack extends LocalTrack {
+     let loggerOptions = arguments.length > 3 ? arguments[3] : undefined;
      super(mediaTrack, Track.Kind.Video, constraints, userProvidedTrack, loggerOptions);
      /* @internal */
 +    this.senderRevision = 0;
      this.simulcastCodecs = new Map();
      this.degradationPreference = 'balanced';
-@@ -24437,119 +24762,62 @@ class LocalVideoTrack extends LocalTrack {
+     this.isCpuConstrained = false;
+@@ -24436,121 +24777,64 @@ class LocalVideoTrack extends LocalTrack {
+     });
      super.stop();
    }
 -  pauseUpstream() {
@@ -1123,10 +1178,7 @@ index c7cfff9..835b884 100644
 -    const _super = Object.create(null, {
 -      resumeUpstream: {
 -        get: () => super.resumeUpstream
-+      finally {
-+        if (next && sc.mediaStreamTrack !== next && next.readyState !== 'ended')
-+          next.stop();
-       }
+-      }
 -    });
 -    return __awaiter(this, void 0, void 0, function* () {
 -      var _a, e_2, _b, _c;
@@ -1149,7 +1201,10 @@ index c7cfff9..835b884 100644
 -        } finally {
 -          if (e_2) throw e_2.error;
 -        }
--      }
++      finally {
++        if (next && sc.mediaStreamTrack !== next && next.readyState !== 'ended')
++          next.stop();
+       }
 -    });
 +    }
    }
@@ -1235,7 +1290,9 @@ index c7cfff9..835b884 100644
 +
    getSenderStats() {
      return __awaiter(this, void 0, void 0, function* () {
-@@ -24621,48 +24889,18 @@ class LocalVideoTrack extends LocalTrack {
+       var _a;
+@@ -24620,50 +24904,20 @@ class LocalVideoTrack extends LocalTrack {
+     this.log.debug("setting publishing quality. max quality ".concat(maxQuality), this.logContext);
      this.setPublishingLayers(this.isSvcPublish(this.codec), qualities);
    }
 -  restartTrack(options) {
@@ -1250,7 +1307,13 @@ index c7cfff9..835b884 100644
 -        if (typeof streamConstraints.video !== 'boolean') {
 -          constraints = streamConstraints.video;
 -        }
--      }
++  async restartTrack(options) {
++    let constraints;
++    if (options) {
++      const streamConstraints = constraintsForOptions({ video: options });
++      if (typeof streamConstraints.video !== 'boolean') {
++        constraints = streamConstraints.video;
+       }
 -      yield this.restart(constraints);
 -      // reset cpu constrained state after track is restarted
 -      this.isCpuConstrained = false;
@@ -1274,13 +1337,7 @@ index c7cfff9..835b884 100644
 -        } finally {
 -          if (e_3) throw e_3.error;
 -        }
-+  async restartTrack(options) {
-+    let constraints;
-+    if (options) {
-+      const streamConstraints = constraintsForOptions({ video: options });
-+      if (typeof streamConstraints.video !== 'boolean') {
-+        constraints = streamConstraints.video;
-       }
+-      }
 -      // The new MediaStreamTrack may have different dimensions than the previous one
 -      // (e.g. switching between cameras with different native resolutions), which would
 -      // leave the sender's encoding parameters (scaleResolutionDownBy, maxBitrate, etc.)
@@ -1297,14 +1354,18 @@ index c7cfff9..835b884 100644
 +    await this.onSenderTrackSwapped();
    }
    onSenderTrackSwapped() {
-@@ -24685,4 +24923,6 @@ class LocalVideoTrack extends LocalTrack {
+     return __awaiter(this, void 0, void 0, function* () {
+@@ -24684,6 +24938,8 @@ class LocalVideoTrack extends LocalTrack {
+       }
        const unlock = yield this.senderLock.lock();
        try {
 +        const capture = this._mediaStreamTrack;
 +        const output = this.mediaStreamTrack;
          let dims;
          try {
-@@ -24694,12 +24934,19 @@ class LocalVideoTrack extends LocalTrack {
+           dims = yield this.waitForDimensions();
+@@ -24693,14 +24949,21 @@ class LocalVideoTrack extends LocalTrack {
+           }));
            return;
          }
 -        if (this.lastEncodedDimensions && this.lastEncodedDimensions.width === dims.width && this.lastEncodedDimensions.height === dims.height) {
@@ -1328,7 +1389,9 @@ index c7cfff9..835b884 100644
 +        }
          for (const _ref of this.simulcastCodecs) {
            var _ref2 = _slicedToArray(_ref, 2);
-@@ -24713,10 +24960,19 @@ class LocalVideoTrack extends LocalTrack {
+           const codec = _ref2[0];
+@@ -24712,12 +24975,21 @@ class LocalVideoTrack extends LocalTrack {
+             continue;
            }
            const backupOpts = Object.assign({}, this.publishOptions);
 -          const backupEncodings = computeTrackBackupEncodings(this, codec, backupOpts);
@@ -1351,14 +1414,18 @@ index c7cfff9..835b884 100644
 +          this.lastEncodedDimensions = dims;
          }
        } catch (e) {
-@@ -24733,5 +24989,5 @@ class LocalVideoTrack extends LocalTrack {
+         this.log.warn('failed to apply recomputed encodings', Object.assign(Object.assign({}, this.logContext), {
+@@ -24732,7 +25004,7 @@ class LocalVideoTrack extends LocalTrack {
+     return __awaiter(this, void 0, void 0, function* () {
        const params = sender.getParameters();
        if (!params.encodings || params.encodings.length !== encodings.length) {
 -        return;
 +        return false;
        }
        params.encodings.forEach((existing, idx) => {
-@@ -24760,5 +25016,11 @@ class LocalVideoTrack extends LocalTrack {
+         // preserve disabled layers (dynacast / Firefox workaround in
+@@ -24759,7 +25031,13 @@ class LocalVideoTrack extends LocalTrack {
+       this.log.debug('updating sender encodings after track restart', Object.assign(Object.assign({}, this.logContext), {
          encodings: params.encodings
        }));
 -      yield sender.setParameters(params);
@@ -1371,21 +1438,27 @@ index c7cfff9..835b884 100644
 +        }
      });
    }
-@@ -24789,5 +25051,5 @@ class LocalVideoTrack extends LocalTrack {
+   /**
+@@ -24788,7 +25066,7 @@ class LocalVideoTrack extends LocalTrack {
+               _c = _h.value;
                _f = false;
                const sc = _c;
 -              yield (_e = sc.sender) === null || _e === void 0 ? void 0 : _e.replaceTrack(_this.processor.processedTrack);
 +              yield _this.bindProcessorTrack(sc.sender, _this.processor.processedTrack);
              }
            } catch (e_4_1) {
-@@ -24863,4 +25125,6 @@ class LocalVideoTrack extends LocalTrack {
+             e_4 = {
+@@ -24862,6 +25140,8 @@ class LocalVideoTrack extends LocalTrack {
+       if (!simulcastCodecInfo) {
          return;
        }
 +      this.senderRevision++;
 +      this.lastEncodedDimensions = undefined;
        simulcastCodecInfo.sender = sender;
        // the backup codec publishes over its own sender, so it needs the same degradation
-@@ -24923,7 +25187,7 @@ class LocalVideoTrack extends LocalTrack {
+       // preference the primary sender resolved to.
+@@ -24922,9 +25202,9 @@ class LocalVideoTrack extends LocalTrack {
+                   break;
                  }
                }
 -            } else if (simulcastCodecInfo.encodings) {
@@ -1395,7 +1468,9 @@ index c7cfff9..835b884 100644
 +              yield setPublishingLayersForSender(() => this.simulcastCodecs.get(codec.codec), codec.qualities, this.senderLock, this.isSvcPublish(codec.codec), this.log, this.logContext);
              }
            }
-@@ -24958,8 +25222,5 @@ class LocalVideoTrack extends LocalTrack {
+         }
+@@ -24957,10 +25237,7 @@ class LocalVideoTrack extends LocalTrack {
+       this.log.debug('setting publishing layers', Object.assign(Object.assign({}, this.logContext), {
          qualities
        }));
 -      if (!this.sender || !this.encodings) {
@@ -1405,7 +1480,9 @@ index c7cfff9..835b884 100644
 +      yield setPublishingLayersForSender(() => ({ sender: this.sender, encodings: this.encodings }), qualities, this.senderLock, isSvc, this.log, this.logContext);
      });
    }
-@@ -25016,14 +25277,18 @@ class LocalVideoTrack extends LocalTrack {
+   /**
+@@ -25015,16 +25292,20 @@ class LocalVideoTrack extends LocalTrack {
+       }
      });
    }
 +  setCaptureMediaEnabled(enabled) {
@@ -1430,7 +1507,9 @@ index c7cfff9..835b884 100644
 +      log.debug('setPublishingLayersForSender', { ...logContext, sender, qualities, senderEncodings });
        const params = sender.getParameters();
        const encodings = params.encodings;
-@@ -26077,20 +26342,28 @@ class RTCEngine extends eventsExports.EventEmitter {
+       if (!encodings) {
+@@ -26076,22 +26357,30 @@ class RTCEngine extends eventsExports.EventEmitter {
+       return sender;
      });
    }
 -  createSimulcastSender(track, simulcastTrack, opts, encodings) {
@@ -1475,7 +1554,9 @@ index c7cfff9..835b884 100644
 +    return sender;
    }
    get frameMetadataWorker() {
-@@ -26164,21 +26437,20 @@ class RTCEngine extends eventsExports.EventEmitter {
+     var _a, _b;
+@@ -26163,23 +26452,22 @@ class RTCEngine extends eventsExports.EventEmitter {
+       return transceiver.sender;
      });
    }
 -  createSimulcastTransceiverSender(track, simulcastTrack, opts, encodings) {
@@ -1512,14 +1593,18 @@ index c7cfff9..835b884 100644
 +      await track.setSimulcastTrackSender(opts.videoCodec, transceiver.sender);
        return transceiver.sender;
      });
-@@ -31734,5 +32006,5 @@ class RpcServerManager extends eventsExports.EventEmitter {
+   }
+@@ -31733,7 +32021,7 @@ class RpcServerManager extends eventsExports.EventEmitter {
+  * the user instead of two separate ones.
   * @param options
   */
 -function createLocalTracks(options, loggerOptions) {
 +function createLocalTracks(options, loggerOptions, captureSignals) {
    return __awaiter(this, void 0, void 0, function* () {
      options !== null && options !== void 0 ? options : options = {};
-@@ -31795,17 +32067,28 @@ function createLocalTracks(options, loggerOptions) {
+     let attemptExactMatch = false;
+@@ -31794,19 +32082,30 @@ function createLocalTracks(options, loggerOptions) {
+     const constraints = constraintsForOptions(opts);
      // Keep a reference to the promise on DeviceManager and await it in getLocalDevices()
      // works around iOS Safari Bug https://bugs.webkit.org/show_bug.cgi?id=179363
 +    if (captureSignals?.audio?.aborted) constraints.audio = false;
@@ -1551,7 +1636,9 @@ index c7cfff9..835b884 100644
 +        }
          let trackConstraints;
          const conOrBool = isAudio ? constraints.audio : constraints.video;
-@@ -31830,12 +32113,31 @@ function createLocalTracks(options, loggerOptions) {
+         if (typeof conOrBool !== 'boolean') {
+@@ -31829,21 +32128,40 @@ function createLocalTracks(options, loggerOptions) {
+           track.source = Track.Source.Microphone;
          }
          track.mediaStream = stream;
 -        if (isAudioTrack(track) && audioProcessor) {
@@ -1588,14 +1675,17 @@ index c7cfff9..835b884 100644
 +      for (const track of created) track.stop();
        if (!attemptExactMatch) {
          throw e;
-@@ -31844,5 +32146,5 @@ function createLocalTracks(options, loggerOptions) {
+       }
+       return createLocalTracks(Object.assign(Object.assign({}, options), {
          audio: retryAudioOptions,
          video: retryVideoOptions
 -      }), loggerOptions);
 +      }), loggerOptions, captureSignals);
      }
    });
-@@ -32201,4 +32503,7 @@ class Participant extends eventsExports.EventEmitter {
+ }
+@@ -32200,6 +32518,9 @@ class Participant extends eventsExports.EventEmitter {
+       loggerName: options.loggerName,
        loggerContextCb: () => this.engine.logContext
      });
 +    this.captureAllowed = true;
@@ -1603,14 +1693,18 @@ index c7cfff9..835b884 100644
 +    this.captureStarts = new Map();
      this.pendingPublishing = new Set();
      this.pendingPublishPromises = new Map();
-@@ -32220,4 +32525,6 @@ class Participant extends eventsExports.EventEmitter {
+     this.participantTrackPermissions = [];
+@@ -32219,6 +32540,8 @@ class Participant extends eventsExports.EventEmitter {
+       this.updateTrackSubscriptionPermissions();
      };
      this.handleClosing = () => {
 +      this.retiredCaptureEngine = this.engine;
 +      this.updateCaptureAdmission();
        var _a, _b, _c, _d, _e, _f;
        if (this.reconnectFuture) {
-@@ -32378,50 +32685,20 @@ class Participant extends eventsExports.EventEmitter {
+         // @throws-transformer ignore - introduced due to adding Throws into Future, investigate this
+@@ -32377,52 +32700,22 @@ class Participant extends eventsExports.EventEmitter {
+       }
        this.unpublishTrack(track.track);
      };
 -    this.handleTrackEnded = track => __awaiter(this, void 0, void 0, function* () {
@@ -1677,7 +1771,9 @@ index c7cfff9..835b884 100644
 +  };
      this.audioTrackPublications = new Map();
      this.videoTrackPublications = new Map();
-@@ -32463,4 +32740,8 @@ class Participant extends eventsExports.EventEmitter {
+     this.trackPublications = new Map();
+@@ -32462,6 +32755,10 @@ class Participant extends eventsExports.EventEmitter {
+    */
    setupEngine(engine) {
      var _a;
 +    if (this.engine !== engine) {
@@ -1686,7 +1782,9 @@ index c7cfff9..835b884 100644
 +    }
      this.engine = engine;
      this.engine.on(EngineEvent.RemoteMute, (trackSid, muted) => {
-@@ -32478,5 +32759,7 @@ class Participant extends eventsExports.EventEmitter {
+       const pub = this.trackPublications.get(trackSid);
+@@ -32477,7 +32774,9 @@ class Participant extends eventsExports.EventEmitter {
+     if ((_a = this.signalConnectedFuture) === null || _a === void 0 ? void 0 : _a.isResolved) {
        this.signalConnectedFuture = undefined;
      }
 -    this.engine.on(EngineEvent.Connected, this.handleReconnected).on(EngineEvent.SignalConnected, this.handleSignalConnected).on(EngineEvent.SignalRestarted, this.handleReconnected).on(EngineEvent.SignalResumed, this.handleReconnected).on(EngineEvent.Restarting, this.handleReconnecting).on(EngineEvent.Resuming, this.handleReconnecting).on(EngineEvent.LocalTrackUnpublished, this.handleLocalTrackUnpublished).on(EngineEvent.SubscribedQualityUpdate, this.handleSubscribedQualityUpdate).on(EngineEvent.Closing, this.handleClosing).on(EngineEvent.SignalRequestResponse, this.handleSignalRequestResponse);
@@ -1695,26 +1793,34 @@ index c7cfff9..835b884 100644
 +    }).on(EngineEvent.SignalRequestResponse, this.handleSignalRequestResponse);
    }
    /**
-@@ -32610,5 +32893,5 @@ class Participant extends eventsExports.EventEmitter {
+    * Sets and updates the metadata of the local participant.
+@@ -32609,7 +32908,7 @@ class Participant extends eventsExports.EventEmitter {
+       }
      });
    }
 -  setTrackEnabled(source, enabled, options, publishOptions) {
 +  applyTrackEnabled(source, enabled, options, publishOptions, signal) {
      return __awaiter(this, void 0, void 0, function* () {
        var _a, _b;
-@@ -32620,4 +32903,5 @@ class Participant extends eventsExports.EventEmitter {
+       this.log.debug('setTrackEnabled', {
+@@ -32619,6 +32918,7 @@ class Participant extends eventsExports.EventEmitter {
+       if (this.republishPromise) {
          yield this.republishPromise;
        }
 +      if (signal?.aborted) throw new DOMException('Capture was revoked', 'AbortError');
        let track = this.getTrackPublication(source);
        if (enabled) {
-@@ -32633,4 +32917,5 @@ class Participant extends eventsExports.EventEmitter {
+         if (track) {
+@@ -32632,6 +32932,7 @@ class Participant extends eventsExports.EventEmitter {
+                 source
                });
              }
 +            if (signal?.aborted) throw new DOMException('Capture was revoked', 'AbortError');
              yield pendingTrack === null || pendingTrack === void 0 ? void 0 : pendingTrack.unmute();
              return pendingTrack;
-@@ -32725,23 +33010,31 @@ class Participant extends eventsExports.EventEmitter {
+           }
+@@ -32724,25 +33025,33 @@ class Participant extends eventsExports.EventEmitter {
+    * Publish both camera and microphone at the same time. This is useful for
     * displaying a single Permission Dialog box to the end user.
     */
 -  enableCameraAndMicrophone() {
@@ -1765,13 +1871,16 @@ index c7cfff9..835b884 100644
 +    ]);
    }
    /**
-@@ -32753,4 +33046,5 @@ class Participant extends eventsExports.EventEmitter {
+    * Create local camera and/or microphone tracks
+@@ -32752,19 +33061,23 @@ class Participant extends eventsExports.EventEmitter {
+   createTracks(options) {
      return __awaiter(this, void 0, void 0, function* () {
        var _a, _b;
 +      if (!this.canCapture) throw new DOMException('Capture is interrupted', 'AbortError');
        options !== null && options !== void 0 ? options : options = {};
        const mergedOptionsWithProcessors = mergeDefaultOptions(options, (_a = this.roomOptions) === null || _a === void 0 ? void 0 : _a.audioCaptureDefaults, (_b = this.roomOptions) === null || _b === void 0 ? void 0 : _b.videoCaptureDefaults);
-@@ -32759,4 +33053,7 @@ class Participant extends eventsExports.EventEmitter {
+       try {
+         const tracks = yield createLocalTracks(mergedOptionsWithProcessors, {
            loggerName: this.roomOptions.loggerName,
            loggerContextCb: () => this.logContext
 +        }, {
@@ -1779,28 +1888,35 @@ index c7cfff9..835b884 100644
 +          video: options.video ? this.captureSignal(Track.Source.Camera) : undefined
          });
          const localTracks = yield Promise.all(tracks.map(track => __awaiter(this, void 0, void 0, function* () {
-@@ -32765,5 +33062,5 @@ class Participant extends eventsExports.EventEmitter {
+           if (isAudioTrack(track)) {
+             this.microphoneError = undefined;
              yield track.setAudioContext(this.audioContext);
              track.source = Track.Source.Microphone;
 -            this.emit(ParticipantEvent.AudioStreamAcquired);
 +            if (!track.isStopped) this.emit(ParticipantEvent.AudioStreamAcquired);
            }
            if (isVideoTrack(track)) {
-@@ -32773,5 +33070,5 @@ class Participant extends eventsExports.EventEmitter {
+             this.cameraError = undefined;
+@@ -32772,7 +33085,7 @@ class Participant extends eventsExports.EventEmitter {
+           }
            return track;
          })));
 -        return localTracks;
 +        return localTracks.filter(track => !track.isStopped);
        } catch (err) {
          if (err instanceof Error) {
-@@ -33047,4 +33344,6 @@ class Participant extends eventsExports.EventEmitter {
+           if (options.audio) {
+@@ -33046,6 +33359,8 @@ class Participant extends eventsExports.EventEmitter {
+   publish(track, opts, isStereo) {
      return __awaiter(this, void 0, void 0, function* () {
        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l;
 +      const captureEngine = this.engine;
 +      if (this.isCaptureSource(track.source) && !track.isUserProvided) track.assertCaptureCurrent();
        if (!this.hasPermissionsToPublish(track)) {
          throw new PublishTrackError('failed to publish track, insufficient permissions', 403);
-@@ -33216,4 +33515,8 @@ class Participant extends eventsExports.EventEmitter {
+       }
+@@ -33215,6 +33530,10 @@ class Participant extends eventsExports.EventEmitter {
+         if (!this.engine.pcManager) {
            throw new UnexpectedConnectionState('pcManager is not ready');
          }
 +        if (this.isCaptureSource(track.source) && !track.isUserProvided) {
@@ -1809,7 +1925,9 @@ index c7cfff9..835b884 100644
 +        }
          track.sender = yield this.engine.createSender(track, opts, encodings);
          if (isLocalVideoTrack(track)) {
-@@ -33312,4 +33615,15 @@ class Participant extends eventsExports.EventEmitter {
+           track.publishOptions = opts;
+@@ -33311,6 +33630,17 @@ class Participant extends eventsExports.EventEmitter {
+         }
          yield negotiate();
        }
 +      if (this.isCaptureSource(track.source) && !track.isUserProvided) {
@@ -1825,7 +1943,9 @@ index c7cfff9..835b884 100644
 +      }
        const publication = new LocalTrackPublication(track.kind, ti, track, {
          loggerName: this.roomOptions.loggerName,
-@@ -33342,4 +33656,11 @@ class Participant extends eventsExports.EventEmitter {
+         loggerContextCb: () => this.logContext
+@@ -33341,6 +33671,13 @@ class Participant extends eventsExports.EventEmitter {
+       } else if (isLocalAudioTrack(track)) {
          track.startMonitor();
        }
 +      if (this.isCaptureSource(track.source)) {
@@ -1837,19 +1957,25 @@ index c7cfff9..835b884 100644
 +      }
        this.addTrackPublication(publication);
        // send event for publication
-@@ -33531,4 +33852,5 @@ class Participant extends eventsExports.EventEmitter {
+       this.emit(ParticipantEvent.LocalTrackPublished, publication);
+@@ -33530,6 +33867,7 @@ class Participant extends eventsExports.EventEmitter {
+     return __awaiter(this, void 0, void 0, function* () {
        var _a, _b;
        if (isLocalTrack(track)) {
 +        track.revokeCapture('track unpublished');
          const publishPromise = this.pendingPublishPromises.get(track);
          if (publishPromise) {
-@@ -33546,4 +33868,5 @@ class Participant extends eventsExports.EventEmitter {
+           this.log.debug('awaiting publish promise before attempting to unpublish', getLogContextFromTrack(track));
+@@ -33545,6 +33883,7 @@ class Participant extends eventsExports.EventEmitter {
+         return undefined;
        }
        track = publication.track;
 +      track.captureOwner = undefined;
        track.off(TrackEvent.Muted, this.onTrackMuted);
        track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
-@@ -33934,29 +34257,15 @@ class Participant extends eventsExports.EventEmitter {
+       track.off(TrackEvent.Ended, this.handleTrackEnded);
+@@ -33933,31 +34272,17 @@ class Participant extends eventsExports.EventEmitter {
+   /**
     * @internal
     */
 -  restartOnDefaultAudioDevice(track) {
@@ -1890,7 +2016,9 @@ index c7cfff9..835b884 100644
 +    }
    }
    getPublicationForTrack(track) {
-@@ -34009,4 +34318,130 @@ class Participant extends eventsExports.EventEmitter {
+     let publication;
+@@ -34008,6 +34333,147 @@ class Participant extends eventsExports.EventEmitter {
+       return track;
      });
    }
 +  setCaptureAllowed(allowed) {
@@ -2013,68 +2141,94 @@ index c7cfff9..835b884 100644
 +      }
 +      if (isLocalAudioTrack(track))
 +        await this.restartOnDefaultAudioDevice(track, recovery);
++      else if (isLocalVideoTrack(track))
++        await this.recoverVideoTrack(track, recovery);
 +      else
 +        await track.recoverCapture(recovery);
 +    }, track.source === Track.Source.Camera || track.source === Track.Source.Microphone
 +      ? () => !permission || permission.state === 'granted'
 +      : undefined, signal);
 +  }
++  async recoverVideoTrack(track, recovery) {
++    try {
++      await track.recoverCapture(recovery);
++    }
++    catch (error) {
++      if (!recovery.current() || !isDeviceAcquisitionFailure(error) || !track.constraints.deviceId ||
++        typeof error !== 'object' || !error || !('name' in error) ||
++        (error.name !== 'OverconstrainedError' && error.name !== 'NotFoundError'))
++        throw error;
++      this.log.debug('could not reacquire the video device with exact deviceId, retrying without deviceId constraint', getLogContextFromTrack(track));
++      await track.recoverCapture(recovery, null);
++    }
++  }
  }/** An error which is thrown if a {@link DeferrableMap#getDeferred} call is aborted midway
   * through. */
-@@ -38479,3 +38914,3 @@ const serializers = {
+ class DeferrableMapAbortError extends DOMException {
+@@ -38478,4 +38944,4 @@ const serializers = {
+   json,
    raw,
    custom
 -};export{AudioPresets,BackupCodecPolicy,BaseKeyProvider,CLIENT_PROTOCOL_DATA_STREAM_RPC,CLIENT_PROTOCOL_DATA_STREAM_V2,CLIENT_PROTOCOL_DEFAULT,CheckStatus,Checker,ConnectionCheck,ConnectionError,ConnectionErrorReason,ConnectionQuality,ConnectionState,CriticalTimers,CryptorError,CryptorErrorReason,CryptorEvent,DataPacket_Kind,DataStreamError,DataStreamErrorReason,DataTrackPacket,DefaultReconnectPolicy,DeviceUnsupportedError,DisconnectReason,EncryptionEvent,Encryption_Type,EngineEvent,ExternalE2EEKeyProvider,FrameMetadataManager,KeyHandlerEvent,KeyProviderEvent,LivekitError,LivekitReasonedError,LocalAudioTrack,LocalDataTrack,LocalParticipant,LocalTrack,LocalTrackPublication,LocalTrackRecorder,LocalVideoTrack,LogLevel,LoggerNames,MediaDeviceFailure,_ as Mutex,NegotiationError,PacketTrailerManager,Participant,ParticipantEvent,ParticipantInfo_Kind as ParticipantKind,PublishDataError,PublishTrackError,RemoteAudioTrack,RemoteDataTrack,RemoteParticipant,RemoteTrack,RemoteTrackPublication,RemoteVideoTrack,Room,RoomEvent,RpcError,ScreenSharePresets,SignalReconnectError,SignalRequestError,SimulatedError,SubscriptionError,TokenSource,TokenSourceConfigurable,TokenSourceFixed,Track,TrackEvent,TrackInvalidError,TrackPublication,TrackType,UnexpectedConnectionState,UnsupportedServer,VideoPreset,VideoPresets,VideoPresets43,VideoQuality,areTokenSourceFetchOptionsEqual,asEncryptablePacket,attachToElement,attributeTypings as attributes,audioCodecs,canFailOverToAnotherRegion,clientProtocol,compareVersions,createAudioAnalyser,createE2EEKey,createKeyMaterialFromBuffer,createKeyMaterialFromString,createLocalAudioTrack,createLocalScreenTracks,createLocalTracks,createLocalVideoTrack,decodeTokenPayload,deriveKeys,detachTrack,facingModeFromDeviceLabel,facingModeFromLocalTrack,getBrowser,getEmptyAudioStreamTrack,getEmptyVideoStreamTrack,getLogger,importKey,isAudioCodec,isAudioTrack,isBackupCodec,isBackupVideoCodec,isBrowserSupported,isE2EESupported,isInsertableStreamSupported,isLocalParticipant,isLocalTrack,isRemoteParticipant,isRemoteTrack,isSVCCodec,isScriptTransformSupported,isSerializer,isVideoCodec,isVideoFrame,isVideoTrack,needsRbspUnescaping,parseRbsp,protocolVersion,ratchet,releaseEmptyAudioStreamTrack,serializers,setLogExtension,setLogLevel,supportsAV1,supportsAdaptiveStream,supportsAudioOutputSelection,supportsDynacast,supportsH265,supportsVP9,version,videoCodecs,writeRbsp};//# sourceMappingURL=livekit-client.esm.mjs.map
 +};export{AudioPresets,BackupCodecPolicy,BaseKeyProvider,CLIENT_PROTOCOL_DATA_STREAM_RPC,CLIENT_PROTOCOL_DATA_STREAM_V2,CLIENT_PROTOCOL_DEFAULT,CheckStatus,Checker,ConnectionCheck,ConnectionError,ConnectionErrorReason,ConnectionQuality,ConnectionState,CriticalTimers,CryptorError,CryptorErrorReason,CryptorEvent,DataPacket_Kind,DataStreamError,DataStreamErrorReason,DataTrackPacket,DefaultReconnectPolicy,DeviceUnsupportedError,DisconnectReason,EncryptionEvent,Encryption_Type,EngineEvent,ExternalE2EEKeyProvider,FrameMetadataManager,KeyHandlerEvent,KeyProviderEvent,LivekitError,LivekitReasonedError,LocalAudioTrack,LocalDataTrack,LocalParticipant,LocalTrack,LocalTrackPublication,LocalTrackRecorder,LocalVideoTrack,LogLevel,LoggerNames,MediaDeviceFailure,_ as Mutex,NegotiationError,PacketTrailerManager,Participant,ParticipantEvent,ParticipantInfo_Kind as ParticipantKind,PublishDataError,PublishTrackError,RemoteAudioTrack,RemoteDataTrack,RemoteParticipant,RemoteTrack,RemoteTrackPublication,RemoteVideoTrack,Room,RoomEvent,RpcError,ScreenSharePresets,SignalReconnectError,SignalRequestError,SimulatedError,SubscriptionError,TokenSource,TokenSourceConfigurable,TokenSourceFixed,Track,TrackEvent,TrackInvalidError,TrackPublication,TrackType,UnexpectedConnectionState,UnsupportedServer,VideoPreset,VideoPresets,VideoPresets43,VideoQuality,areTokenSourceFetchOptionsEqual,asEncryptablePacket,attachToElement,attributeTypings as attributes,audioCodecs,canFailOverToAnotherRegion,clientProtocol,compareVersions,createAudioAnalyser,createE2EEKey,createKeyMaterialFromBuffer,createKeyMaterialFromString,createLocalAudioTrack,createLocalScreenTracks,createLocalTracks,createLocalVideoTrack,decodeTokenPayload,deriveKeys,detachTrack,facingModeFromDeviceLabel,facingModeFromLocalTrack,getBrowser,getEmptyAudioStreamTrack,getEmptyVideoStreamTrack,getLogger,importKey,isAudioCodec,isAudioTrack,isBackupCodec,isBackupVideoCodec,isBrowserSupported,isE2EESupported,isInsertableStreamSupported,isLocalParticipant,isLocalTrack,isRemoteParticipant,isRemoteTrack,isSVCCodec,isScriptTransformSupported,isSerializer,isVideoCodec,isVideoFrame,isVideoTrack,needsRbspUnescaping,parseRbsp,protocolVersion,ratchet,releaseEmptyAudioStreamTrack,serializers,setLogExtension,setLogLevel,supportsAV1,supportsAdaptiveStream,supportsAudioOutputSelection,supportsDynacast,supportsH265,supportsVP9,version,videoCodecs,writeRbsp};
 diff --git a/dist/src/room/participant/LocalParticipant.d.ts b/dist/src/room/participant/LocalParticipant.d.ts
-index e206bc2..e0852ce 100644
+index e206bc21e39f822b962852178b0dde567ba34233..e0852ceea363e2a59b9a3488bd53660fa28c91d6 100644
 --- a/dist/src/room/participant/LocalParticipant.d.ts
 +++ b/dist/src/room/participant/LocalParticipant.d.ts
-@@ -91,4 +91,6 @@ export default class LocalParticipant extends Participant {
+@@ -90,6 +90,8 @@ export default class LocalParticipant extends Participant {
+      * If a track has already published, it'll mute or unmute the track.
       * Resolves with a `LocalTrackPublication` instance if successful and `undefined` otherwise
       */
 +    setCaptureAllowed(allowed: boolean): void;
 +    recoverCapture(source?: Track.Source, signal?: AbortSignal): Promise<void>;
      setCameraEnabled(enabled: boolean, options?: VideoCaptureOptions, publishOptions?: TrackPublishOptions): Promise<LocalTrackPublication | undefined>;
      /**
+      * Enable or disable a participant's microphone track.
 diff --git a/dist/src/room/track/create.d.ts b/dist/src/room/track/create.d.ts
-index 67779ae..e0fe963 100644
+index 67779ae12ee49a16441a656591d3553f6a71ab42..e0fe963fd13042790d2bbafc801137bd8c323e88 100644
 --- a/dist/src/room/track/create.d.ts
 +++ b/dist/src/room/track/create.d.ts
-@@ -10,5 +10,5 @@ import type { AudioCaptureOptions, CreateLocalTracksOptions, ScreenShareCaptureO
+@@ -9,7 +9,7 @@ import type { AudioCaptureOptions, CreateLocalTracksOptions, ScreenShareCaptureO
+  * the user instead of two separate ones.
   * @param options
   */
 -export declare function createLocalTracks(options?: CreateLocalTracksOptions, loggerOptions?: LoggerOptions): Promise<Array<LocalTrack>>;
 +export declare function createLocalTracks(options?: CreateLocalTracksOptions, loggerOptions?: LoggerOptions, captureSignals?: { audio?: AbortSignal; video?: AbortSignal }): Promise<Array<LocalTrack>>;
  /**
   * Creates a [[LocalVideoTrack]] with getUserMedia()
+  * @param options
 diff --git a/dist/ts4.2/room/participant/LocalParticipant.d.ts b/dist/ts4.2/room/participant/LocalParticipant.d.ts
-index d10f680..8a1fc42 100644
+index d10f680974fc1f366fba19fd39c5071e47fd2030..8a1fc4262c8a07b6ae17aeabf84c6a87f4312e76 100644
 --- a/dist/ts4.2/room/participant/LocalParticipant.d.ts
 +++ b/dist/ts4.2/room/participant/LocalParticipant.d.ts
-@@ -92,4 +92,6 @@ export default class LocalParticipant extends Participant {
+@@ -91,6 +91,8 @@ export default class LocalParticipant extends Participant {
+      * If a track has already published, it'll mute or unmute the track.
       * Resolves with a `LocalTrackPublication` instance if successful and `undefined` otherwise
       */
 +    setCaptureAllowed(allowed: boolean): void;
 +    recoverCapture(source?: Track.Source, signal?: AbortSignal): Promise<void>;
      setCameraEnabled(enabled: boolean, options?: VideoCaptureOptions, publishOptions?: TrackPublishOptions): Promise<LocalTrackPublication | undefined>;
      /**
+      * Enable or disable a participant's microphone track.
 diff --git a/dist/ts4.2/room/track/create.d.ts b/dist/ts4.2/room/track/create.d.ts
-index 3af14fd..7c4e609 100644
+index 3af14fde9e51079eb6c834028042c8fe5ad79058..7c4e609f5943ff94e621072f7fc86e357269c808 100644
 --- a/dist/ts4.2/room/track/create.d.ts
 +++ b/dist/ts4.2/room/track/create.d.ts
-@@ -10,5 +10,5 @@ import type { AudioCaptureOptions, CreateLocalTracksOptions, ScreenShareCaptureO
+@@ -9,7 +9,7 @@ import type { AudioCaptureOptions, CreateLocalTracksOptions, ScreenShareCaptureO
+  * the user instead of two separate ones.
   * @param options
   */
 -export declare function createLocalTracks(options?: CreateLocalTracksOptions, loggerOptions?: LoggerOptions): Promise<Array<LocalTrack>>;
 +export declare function createLocalTracks(options?: CreateLocalTracksOptions, loggerOptions?: LoggerOptions, captureSignals?: { audio?: AbortSignal; video?: AbortSignal }): Promise<Array<LocalTrack>>;
  /**
   * Creates a [[LocalVideoTrack]] with getUserMedia()
+  * @param options
 diff --git a/src/room/RTCEngine.ts b/src/room/RTCEngine.ts
-index e71dab0..99b3665 100644
+index e71dab0ee4b34277f520acdf0623c7fa31bee503..99b366501b7688102202732216050e968409fb6a 100644
 --- a/src/room/RTCEngine.ts
 +++ b/src/room/RTCEngine.ts
-@@ -1106,5 +1106,12 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
+@@ -1105,7 +1105,14 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
+       sender = await this.createSimulcastTransceiverSender(track, simulcastTrack, opts, encodings);
      } else if (supportsAddTrack()) {
        this.log.debug('using add-track fallback');
 -      sender = await this.createRTCRtpSender(track.mediaStreamTrack);
@@ -2088,7 +2242,9 @@ index e71dab0..99b3665 100644
 +      });
      } else {
        throw new UnexpectedConnectionState('Cannot stream on this device');
-@@ -1214,14 +1221,13 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
+     }
+@@ -1213,16 +1220,15 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
+     if (encodings) {
        transceiverInit.sendEncodings = encodings;
      }
 -    // addTransceiver for react-native is async. web is synchronous, but await won't effect it.
@@ -2111,21 +2267,25 @@ index e71dab0..99b3665 100644
 +      return transceiver.sender;
 +    });
    }
-
+ 
+   private async createRTCRtpSender(track: MediaStreamTrack) {
 diff --git a/src/room/participant/LocalParticipant.ts b/src/room/participant/LocalParticipant.ts
-index 3407d12..6fbbb6f 100644
+index 3407d126b1497b4951a8fa01e3c6e98ee2a2db60..edfea52b74fe6505c05d26a2a7d9348239dd2be6 100644
 --- a/src/room/participant/LocalParticipant.ts
 +++ b/src/room/participant/LocalParticipant.ts
-@@ -62,5 +62,5 @@ import {
+@@ -61,7 +61,7 @@ import {
+   RpcServerManager,
  } from '../rpc';
  import LocalAudioTrack from '../track/LocalAudioTrack';
 -import LocalTrack from '../track/LocalTrack';
 +import LocalTrack, { type CaptureRecovery } from '../track/LocalTrack';
  import LocalTrackPublication from '../track/LocalTrackPublication';
  import LocalVideoTrack, { videoLayersFromEncodings } from '../track/LocalVideoTrack';
-@@ -145,4 +145,12 @@ export default class LocalParticipant extends Participant {
+ import { Track } from '../track/Track';
+@@ -144,6 +144,14 @@ export default class LocalParticipant extends Participant {
+ 
    private pendingPublishing = new Set<Track.Source>();
-
+ 
 +  private captureAllowed = true;
 +  private retiredCaptureEngine?: RTCEngine;
 +  private captureRequests = new Map<Track.Source, AbortController>();
@@ -2135,8 +2295,10 @@ index 3407d12..6fbbb6f 100644
 +  }>();
 +
    private pendingPublishPromises = new Map<LocalTrack, Promise<LocalTrackPublication>>();
-
-@@ -254,4 +262,8 @@ export default class LocalParticipant extends Participant {
+ 
+   private republishPromise: Promise<void> | undefined;
+@@ -253,6 +261,10 @@ export default class LocalParticipant extends Participant {
+    * @internal
     */
    setupEngine(engine: RTCEngine) {
 +    if (this.engine !== engine) {
@@ -2145,7 +2307,9 @@ index 3407d12..6fbbb6f 100644
 +    }
      this.engine = engine;
      this.engine.on(EngineEvent.RemoteMute, (trackSid: string, muted: boolean) => {
-@@ -280,5 +292,7 @@ export default class LocalParticipant extends Participant {
+       const pub = this.trackPublications.get(trackSid);
+@@ -279,7 +291,9 @@ export default class LocalParticipant extends Participant {
+       .on(EngineEvent.Resuming, this.handleReconnecting)
        .on(EngineEvent.LocalTrackUnpublished, this.handleLocalTrackUnpublished)
        .on(EngineEvent.SubscribedQualityUpdate, this.handleSubscribedQualityUpdate)
 -      .on(EngineEvent.Closing, this.handleClosing)
@@ -2154,16 +2318,20 @@ index 3407d12..6fbbb6f 100644
 +      })
        .on(EngineEvent.SignalRequestResponse, this.handleSignalRequestResponse);
    }
-@@ -297,4 +311,6 @@ export default class LocalParticipant extends Participant {
-
+ 
+@@ -296,6 +310,8 @@ export default class LocalParticipant extends Participant {
+   };
+ 
    private handleClosing = () => {
 +    this.retiredCaptureEngine = this.engine;
 +    this.updateCaptureAdmission();
      if (this.reconnectFuture) {
        // @throws-transformer ignore - introduced due to adding Throws into Future, investigate this
-@@ -508,4 +524,65 @@ export default class LocalParticipant extends Participant {
+       // further
+@@ -507,6 +523,67 @@ export default class LocalParticipant extends Participant {
+     }
    }
-
+ 
 +  /** Allow camera and microphone acquisition for this local participant. */
 +  setCaptureAllowed(allowed: boolean): void {
 +    if (this.captureAllowed === allowed) return;
@@ -2227,7 +2395,9 @@ index 3407d12..6fbbb6f 100644
 +
    /**
     * Enable or disable publishing for a track by source. This serves as a simple
-@@ -533,12 +610,47 @@ export default class LocalParticipant extends Participant {
+    * way to manage the common tracks (camera, mic, or screen share).
+@@ -532,14 +609,49 @@ export default class LocalParticipant extends Participant {
+   ): Promise<LocalTrackPublication | undefined>;
    private async setTrackEnabled(
      source: Track.Source,
 -    enabled: true,
@@ -2276,15 +2446,19 @@ index 3407d12..6fbbb6f 100644
 +    if (signal?.aborted) throw new DOMException('Capture was revoked', 'AbortError');
      let track = this.getTrackPublication(source);
      if (enabled) {
-@@ -552,4 +664,5 @@ export default class LocalParticipant extends Participant {
+       if (track) {
+@@ -551,6 +663,7 @@ export default class LocalParticipant extends Participant {
+           if (!pendingTrack) {
              this.log.info('waiting for pending publication promise timed out', { source });
            }
 +          if (signal?.aborted) throw new DOMException('Capture was revoked', 'AbortError');
            await pendingTrack?.unmute();
            return pendingTrack;
-@@ -662,17 +775,24 @@ export default class LocalParticipant extends Participant {
+         }
+@@ -661,19 +774,26 @@ export default class LocalParticipant extends Participant {
+       return;
      }
-
+ 
 +    const cameraSignal = this.captureSignal(Track.Source.Camera);
 +    const microphoneSignal = this.captureSignal(Track.Source.Microphone);
      this.pendingPublishing.add(Track.Source.Camera);
@@ -2316,14 +2490,18 @@ index 3407d12..6fbbb6f 100644
 +      start(Track.Source.Microphone, microphoneSignal),
 +    ]);
    }
-
-@@ -683,4 +803,5 @@ export default class LocalParticipant extends Participant {
+ 
+   /**
+@@ -682,6 +802,7 @@ export default class LocalParticipant extends Participant {
+    * @returns
     */
    async createTracks(options?: CreateLocalTracksOptions): Promise<LocalTrack[]> {
 +    if (!this.canCapture) throw new DOMException('Capture is interrupted', 'AbortError');
      options ??= {};
-
-@@ -695,4 +816,7 @@ export default class LocalParticipant extends Participant {
+ 
+     const mergedOptionsWithProcessors = mergeDefaultOptions(
+@@ -694,6 +815,9 @@ export default class LocalParticipant extends Participant {
+       const tracks = await createLocalTracks(mergedOptionsWithProcessors, {
          loggerName: this.roomOptions.loggerName,
          loggerContextCb: () => this.logContext,
 +      }, {
@@ -2331,39 +2509,49 @@ index 3407d12..6fbbb6f 100644
 +        video: options.video ? this.captureSignal(Track.Source.Camera) : undefined,
        });
        const localTracks = await Promise.all(
-@@ -702,5 +826,5 @@ export default class LocalParticipant extends Participant {
+         tracks.map(async (track) => {
+@@ -701,7 +825,7 @@ export default class LocalParticipant extends Participant {
+             this.microphoneError = undefined;
              await track.setAudioContext(this.audioContext);
              track.source = Track.Source.Microphone;
 -            this.emit(ParticipantEvent.AudioStreamAcquired);
 +            if (!track.isStopped) this.emit(ParticipantEvent.AudioStreamAcquired);
            }
            if (isVideoTrack(track)) {
-@@ -711,5 +835,5 @@ export default class LocalParticipant extends Participant {
+             this.cameraError = undefined;
+@@ -710,7 +834,7 @@ export default class LocalParticipant extends Participant {
+           return track;
          }),
        );
 -      return localTracks;
 +      return localTracks.filter(track => !track.isStopped);
      } catch (err) {
        if (err instanceof Error) {
-@@ -1024,4 +1148,6 @@ export default class LocalParticipant extends Participant {
-
+         if (options.audio) {
+@@ -1023,6 +1147,8 @@ export default class LocalParticipant extends Participant {
+   }
+ 
    private async publish(track: LocalTrack, opts: TrackPublishOptions, isStereo: boolean) {
 +    const captureEngine = this.engine;
 +    if (this.isCaptureSource(track.source) && !track.isUserProvided) track.assertCaptureCurrent();
      if (!this.hasPermissionsToPublish(track)) {
        throw new PublishTrackError('failed to publish track, insufficient permissions', 403);
-@@ -1244,4 +1370,8 @@ export default class LocalParticipant extends Participant {
+     }
+@@ -1243,6 +1369,10 @@ export default class LocalParticipant extends Participant {
+         throw new UnexpectedConnectionState('pcManager is not ready');
        }
-
+ 
 +      if (this.isCaptureSource(track.source) && !track.isUserProvided) {
 +        if (this.engine !== captureEngine || !this.canCapture) throw new DOMException('Capture engine closed', 'AbortError');
 +        track.assertCaptureCurrent();
 +      }
        track.sender = await this.engine.createSender(track, opts, encodings);
        if (isLocalVideoTrack(track)) {
-@@ -1355,4 +1485,15 @@ export default class LocalParticipant extends Participant {
+         track.publishOptions = opts;
+@@ -1354,6 +1484,17 @@ export default class LocalParticipant extends Participant {
+       await negotiate();
      }
-
+ 
 +    if (this.isCaptureSource(track.source) && !track.isUserProvided) {
 +      track.setCaptureAllowed(this.canCapture && this.engine === captureEngine);
 +      try {
@@ -2377,9 +2565,11 @@ index 3407d12..6fbbb6f 100644
 +    }
      const publication = new LocalTrackPublication(track.kind, ti, track, {
        loggerName: this.roomOptions.loggerName,
-@@ -1385,4 +1526,11 @@ export default class LocalParticipant extends Participant {
+       loggerContextCb: () => this.logContext,
+@@ -1384,6 +1525,13 @@ export default class LocalParticipant extends Participant {
+       track.startMonitor();
      }
-
+ 
 +    if (this.isCaptureSource(track.source)) {
 +      track.captureOwner = {
 +        current: () => this.engine === captureEngine && this.retiredCaptureEngine !== captureEngine &&
@@ -2389,19 +2579,25 @@ index 3407d12..6fbbb6f 100644
 +    }
      this.addTrackPublication(publication);
      // send event for publication
-@@ -1599,4 +1747,5 @@ export default class LocalParticipant extends Participant {
+     this.emit(ParticipantEvent.LocalTrackPublished, publication);
+@@ -1598,6 +1746,7 @@ export default class LocalParticipant extends Participant {
+     stopOnUnpublish?: boolean,
    ): Promise<LocalTrackPublication | undefined> {
      if (isLocalTrack(track)) {
 +      track.revokeCapture('track unpublished');
        const publishPromise = this.pendingPublishPromises.get(track);
        if (publishPromise) {
-@@ -1621,4 +1770,5 @@ export default class LocalParticipant extends Participant {
-
+         this.log.debug(
+@@ -1620,6 +1769,7 @@ export default class LocalParticipant extends Participant {
+     }
+ 
      track = publication.track;
 +    track.captureOwner = undefined;
      track.off(TrackEvent.Muted, this.onTrackMuted);
      track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
-@@ -2128,76 +2278,52 @@ export default class LocalParticipant extends Participant {
+     track.off(TrackEvent.Ended, this.handleTrackEnded);
+@@ -2127,78 +2277,78 @@ export default class LocalParticipant extends Participant {
+     } else if (track.isUserProvided) {
        await track.mute();
      } else if (isLocalAudioTrack(track) || isLocalVideoTrack(track)) {
 -      try {
@@ -2469,10 +2665,8 @@ index 3407d12..6fbbb6f 100644
 -      } catch (e) {
 -        this.log.warn(`could not restart track, muting instead`, getLogContextFromTrack(track));
 -        await track.mute();
--      }
--    }
--  };
 +        if (isLocalAudioTrack(track)) await this.restartOnDefaultAudioDevice(track, recovery);
++        else if (isLocalVideoTrack(track)) await this.recoverVideoTrack(track, recovery);
 +        else await track.recoverCapture(recovery);
 +      },
 +      track.source === Track.Source.Camera || track.source === Track.Source.Microphone
@@ -2481,7 +2675,31 @@ index 3407d12..6fbbb6f 100644
 +      signal,
 +    );
 +  }
-
++
++  private async recoverVideoTrack(track: LocalVideoTrack, recovery: CaptureRecovery) {
++    try {
++      await track.recoverCapture(recovery);
++    } catch (error) {
++      if (
++        !recovery.current() ||
++        !isDeviceAcquisitionFailure(error) ||
++        !track.constraints.deviceId ||
++        typeof error !== 'object' ||
++        !error ||
++        !('name' in error) ||
++        (error.name !== 'OverconstrainedError' && error.name !== 'NotFoundError')
++      ) {
++        throw error;
+       }
++      this.log.debug(
++        'could not reacquire the video device with exact deviceId, retrying without deviceId constraint',
++        getLogContextFromTrack(track),
++      );
++      await track.recoverCapture(recovery, null);
+     }
+-  };
++  }
+ 
    /**
     * @internal
     */
@@ -2515,36 +2733,44 @@ index 3407d12..6fbbb6f 100644
 +      if (recovery.current()) await track.recoverCapture(recovery, devices[0]?.deviceId ?? 'default');
      }
    }
+ 
 diff --git a/src/room/participant/publishUtils.ts b/src/room/participant/publishUtils.ts
-index 512f640..017af35 100644
+index 512f6400a821b2f762cb40237eaa77c9c0e199c8..017af35560b51f8430c88f0c2e5c5aa3f029f4a2 100644
 --- a/src/room/participant/publishUtils.ts
 +++ b/src/room/participant/publishUtils.ts
-@@ -250,4 +250,5 @@ export function computeTrackBackupEncodings(
+@@ -249,6 +249,7 @@ export function computeTrackBackupEncodings(
+   track: LocalVideoTrack,
    videoCodec: BackupVideoCodec,
    opts: TrackPublishOptions,
 +  dimensions?: Track.Dimensions,
  ) {
    // backupCodec should not be true anymore, default codec is set in LocalParticipant.publish
-@@ -271,5 +272,5 @@ export function computeTrackBackupEncodings(
+   if (
+@@ -270,7 +271,7 @@ export function computeTrackBackupEncodings(
+   // use backup encoding setting as videoEncoding for backup codec publishing
    opts.videoEncoding = opts.backupCodec.encoding;
-
+ 
 -  const settings = track.mediaStreamTrack.getSettings();
 +  const settings = dimensions ?? track.mediaStreamTrack.getSettings();
    const width = settings.width ?? track.dimensions?.width;
    const height = settings.height ?? track.dimensions?.height;
+ 
 diff --git a/src/room/track/LocalAudioTrack.ts b/src/room/track/LocalAudioTrack.ts
-index 0b4bd5b..413ed9d 100644
+index 0b4bd5b32acda25788dffe7a4ed71fb28daca8f3..413ed9d3b99e7af73bdbe41e92f9da803e47f7df 100644
 --- a/src/room/track/LocalAudioTrack.ts
 +++ b/src/room/track/LocalAudioTrack.ts
-@@ -5,5 +5,5 @@ import type { AudioSenderStats } from '../stats';
+@@ -4,7 +4,7 @@ import { computeBitrate, monitorFrequency } from '../stats';
+ import type { AudioSenderStats } from '../stats';
  import type { LoggerOptions } from '../types';
  import { isReactNative, isWeb } from '../utils';
 -import LocalTrack from './LocalTrack';
 +import LocalTrack, { type CaptureRecovery } from './LocalTrack';
  import { Track } from './Track';
  import type { AudioCaptureOptions } from './options';
-@@ -53,27 +53,16 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
-
+ import type { AudioProcessorOptions, TrackProcessor } from './processor/types';
+@@ -52,29 +52,18 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+   }
+ 
    async mute(): Promise<typeof this> {
 -    const unlock = await this.muteLock.lock();
 -    try {
@@ -2568,7 +2794,7 @@ index 0b4bd5b..413ed9d 100644
      }
 +    return super.mute();
    }
-
+ 
    async unmute(): Promise<typeof this> {
 +    const revision = this.captureRevision;
 +    this.assertCaptureCurrent(revision);
@@ -2577,19 +2803,25 @@ index 0b4bd5b..413ed9d 100644
 +      this.assertCaptureCurrent(revision);
        if (!this.isMuted) {
          this.log.debug('Track already unmuted', this.logContext);
-@@ -84,4 +73,5 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+         return this;
+@@ -83,6 +72,7 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+       if (
          this.source === Track.Source.Microphone &&
          (this.stopOnMute ||
 +          this._mediaStreamTrack.muted ||
            this._mediaStreamTrack.readyState === 'ended' ||
            this.pendingDeviceChange) &&
-@@ -91,4 +81,5 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+         !this.isUserProvided
+@@ -90,6 +80,7 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+         this.log.debug('reacquiring mic track', this.logContext);
          await this.restart(undefined, true);
        }
 +      this.assertCaptureCurrent(revision);
        await super.unmute();
-
-@@ -129,7 +120,8 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+ 
+       return this;
+@@ -128,9 +119,10 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+   protected async restart(
      constraints?: MediaTrackConstraints,
      isUnmuting?: boolean,
 -  ): Promise<typeof this> {
@@ -2601,33 +2833,41 @@ index 0b4bd5b..413ed9d 100644
 +    if (track) this.checkForSilence();
      return track;
    }
-@@ -260,5 +252,5 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+ 
+@@ -259,7 +251,7 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+       await processor.init(processorOptions);
        this.processor = processor;
        if (this.processor.processedTrack) {
 -        await this.sender?.replaceTrack(this.processor.processedTrack);
 +        await this.bindProcessorTrack(this.sender, this.processor.processedTrack);
          this.observeProcessedTrack(this.processor.processedTrack);
        }
-@@ -315,5 +307,5 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+       this.emit(TrackEvent.TrackProcessorUpdate, this.processor);
+@@ -314,7 +306,7 @@ export default class LocalAudioTrack extends LocalTrack<Track.Kind.Audio> {
+         localTrack: this,
        });
        if (this.processor.processedTrack) {
 -        await this.sender?.replaceTrack(this.processor.processedTrack);
 +        await this.bindProcessorTrack(this.sender, this.processor.processedTrack);
          this.observeProcessedTrack(this.processor.processedTrack);
        }
+       this.emit(TrackEvent.TrackProcessorUpdate, this.processor);
 diff --git a/src/room/track/LocalTrack.ts b/src/room/track/LocalTrack.ts
-index 3042f8d..448c9d6 100644
+index 3042f8d5e7bb877915daadc985e2581805d24ec8..8e4e079abbe338295c7b2062e620da65103c958c 100644
 --- a/src/room/track/LocalTrack.ts
 +++ b/src/room/track/LocalTrack.ts
-@@ -9,4 +9,5 @@ import {
+@@ -8,6 +8,7 @@ import type { LoggerOptions } from '../types';
+ import {
    compareVersions,
    isAppleMobile,
 +  isDeviceAcquisitionFailure,
    isMobile,
    markDeviceAcquisitionFailure,
-@@ -24,4 +25,13 @@ const DEFAULT_DIMENSIONS_TIMEOUT = 1000;
+   sleep,
+@@ -23,6 +24,15 @@ import { waitForFirstVideoFrame } from './utils';
+ const DEFAULT_DIMENSIONS_TIMEOUT = 1000;
  const PRE_CONNECT_BUFFER_TIMEOUT = 10_000;
-
+ 
 +export interface CaptureRecovery {
 +  canStartCapture?(): boolean;
 +  current(): boolean;
@@ -2639,15 +2879,19 @@ index 3042f8d..448c9d6 100644
 +
  export default abstract class LocalTrack<
    TrackKind extends Track.Kind = Track.Kind,
-@@ -38,4 +48,5 @@ export default abstract class LocalTrack<
+ > extends Track<TrackKind> {
+@@ -37,6 +47,7 @@ export default abstract class LocalTrack<
+ 
    /** @internal */
    set sender(sender: RTCRtpSender | undefined) {
 +    if (this._sender !== sender) this.revokeCapture('sender changed');
      this._sender = sender;
    }
-@@ -56,4 +67,15 @@ export default abstract class LocalTrack<
+ 
+@@ -55,12 +66,25 @@ export default abstract class LocalTrack<
+ 
    protected reacquireTrack: boolean;
-
+ 
 +  private pendingRecovery?: CaptureRecovery & { controller: AbortController; appleMobileRetry: boolean };
 +
 +  private captureAllowed = true;
@@ -2660,43 +2904,52 @@ index 3042f8d..448c9d6 100644
 +  captureOwner?: { current(): boolean; wake(): Promise<void> };
 +
    protected providedByUser: boolean;
-
-@@ -62,4 +84,6 @@ export default abstract class LocalTrack<
+ 
+   protected muteLock: Mutex;
+ 
    protected pauseUpstreamLock: Mutex;
-
+ 
 +  private discardedProcessorOutput?: MediaStreamTrack;
 +
    protected processorElement?: HTMLMediaElement;
-
-@@ -130,8 +154,8 @@ export default abstract class LocalTrack<
+ 
+   protected processor?: TrackProcessor<TrackKind, any>;
+@@ -129,10 +153,10 @@ export default abstract class LocalTrack<
+     return undefined;
    }
-
+ 
 -  private _isUpstreamPaused: boolean = false;
 +  private readonly pauseReasons = new Set<'caller' | 'capture'>();
-
+ 
    get isUpstreamPaused() {
 -    return this._isUpstreamPaused;
 +    return this.pauseReasons.size > 0;
    }
-
-@@ -145,5 +169,7 @@ export default abstract class LocalTrack<
-
+ 
+   get isUserProvided() {
+@@ -144,7 +168,9 @@ export default abstract class LocalTrack<
+   }
+ 
    get mediaStreamTrack() {
 -    return this.processor?.processedTrack ?? this._mediaStreamTrack;
 +    if (this.outputBeforeRestart) return this.outputBeforeRestart;
 +    const output = this.processor?.processedTrack;
 +    return output && output !== this.discardedProcessorOutput ? output : this._mediaStreamTrack;
    }
-
-@@ -164,4 +190,5 @@ export default abstract class LocalTrack<
+ 
+   get isLocal() {
+@@ -163,6 +189,7 @@ export default abstract class LocalTrack<
+     newTrack: MediaStreamTrack,
      force?: boolean,
      isUnmuting?: boolean,
 +    recovery?: Pick<CaptureRecovery, 'candidates' | 'candidatesAreLive'>,
    ) {
      if (newTrack === this._mediaStreamTrack && !force) {
-@@ -179,18 +206,7 @@ export default abstract class LocalTrack<
+       return;
+@@ -178,20 +205,9 @@ export default abstract class LocalTrack<
+       this._mediaStreamTrack.removeEventListener('unmute', this.handleTrackUnmuteEvent);
      }
-
+ 
 -    this.mediaStream = new MediaStream([newTrack]);
 -    if (newTrack) {
 -      newTrack.addEventListener('ended', this.handleEnded);
@@ -2715,7 +2968,9 @@ index 3042f8d..448c9d6 100644
 +    if (processor && newTrack) {
        this.log.debug('restarting processor', this.logContext);
        if (this.kind === 'unknown') {
-@@ -203,35 +219,71 @@ export default abstract class LocalTrack<
+         throw TypeError('cannot set processor on track of unknown kind');
+@@ -202,37 +218,73 @@ export default abstract class LocalTrack<
+         // ensure the processorElement itself stays muted
          this.processorElement.muted = true;
        }
 -      await this.processor.restart({
@@ -2816,16 +3071,20 @@ index 3042f8d..448c9d6 100644
 +    });
 +    if (this._mediaStreamTrack === newTrack) await this.onMediaStreamTrackChanged();
    }
-
-@@ -335,4 +387,5 @@ export default abstract class LocalTrack<
+ 
+   /**
+@@ -334,6 +386,7 @@ export default abstract class LocalTrack<
+     track: MediaStreamTrack,
      userProvidedOrOptions: boolean | ReplaceTrackOptions | undefined,
    ) {
 +    this.revokeCapture('track replaced');
      const unlock = await this.trackChangeLock.lock();
      try {
-@@ -379,9 +432,24 @@ export default abstract class LocalTrack<
+       if (!this.sender) {
+@@ -378,11 +431,26 @@ export default abstract class LocalTrack<
+     // recompute sender encoding parameters.
    }
-
+ 
 -  protected async restart(constraints?: MediaTrackConstraints, isUnmuting?: boolean) {
 -    this.manuallyStopped = false;
 +  protected async restart(constraints?: MediaTrackConstraints, isUnmuting?: boolean, recovery?: CaptureRecovery) {
@@ -2851,20 +3110,42 @@ index 3042f8d..448c9d6 100644
 +      if (this.manuallyStopped || (recovery && (!recovery.current() || recovery.canStartCapture?.() === false))) return;
        if (!constraints) {
          constraints = this._constraints;
-@@ -415,4 +483,6 @@ export default abstract class LocalTrack<
+       }
+@@ -395,7 +463,10 @@ export default abstract class LocalTrack<
+       };
+ 
+       if (this.kind === Track.Kind.Video) {
+-        streamConstraints.video = deviceId || facingMode ? { deviceId, facingMode } : true;
++        streamConstraints.video =
++          deviceId || facingMode
++            ? { ...(deviceId ? { deviceId } : {}), ...(facingMode ? { facingMode } : {}) }
++            : true;
+       } else {
+         streamConstraints.audio = deviceId ? { deviceId, ...otherConstraints } : true;
+       }
+@@ -414,6 +485,8 @@ export default abstract class LocalTrack<
+       // create new track and attach
        let mediaStream: MediaStream;
        try {
 +        if (recovery && (!recovery.current() || recovery.canStartCapture?.() === false)) return;
 +        this.assertCaptureCurrent(revision);
          mediaStream = await navigator.mediaDevices.getUserMedia(streamConstraints);
        } catch (e) {
-@@ -422,19 +492,15 @@ export default abstract class LocalTrack<
+         markDeviceAcquisitionFailure(e);
+@@ -421,27 +494,29 @@ export default abstract class LocalTrack<
+       }
        const newTrack = mediaStream.getTracks()[0];
        try {
 -        if (this.kind === Track.Kind.Video) {
 -          // we already captured the audio track with the constraints, so we only need to apply the video constraints
 -          await newTrack.applyConstraints(otherConstraints);
--        }
++        newTrack.enabled = false;
++        candidates.add(newTrack);
++        if (newTrack.muted) {
++          const error = new TrackInvalidError('New capture is browser-muted');
++          markDeviceAcquisitionFailure(error);
++          throw error;
+         }
 -        newTrack.addEventListener('ended', this.handleEnded);
 -        this.log.debug('re-acquired MediaStreamTrack', this.logContext);
 -
@@ -2876,9 +3157,6 @@ index 3042f8d..448c9d6 100644
 -          newTrack.stop();
 -        }
 -        throw e;
-+        newTrack.enabled = false;
-+        candidates.add(newTrack);
-+        if (newTrack.muted) throw new TrackInvalidError('New capture is browser-muted');
 +        if (!attempt.candidatesAreLive()) return;
 +        if (this.kind === Track.Kind.Video) await newTrack.applyConstraints(otherConstraints);
 +        if (!attempt.candidatesAreLive()) return;
@@ -2889,16 +3167,19 @@ index 3042f8d..448c9d6 100644
 +        if (this._mediaStreamTrack !== newTrack && newTrack.readyState !== 'ended') newTrack.stop();
        }
        this._constraints = constraints;
-@@ -443,4 +509,6 @@ export default abstract class LocalTrack<
+       this.pendingDeviceChange = false;
+       this.emit(TrackEvent.Restarted, this);
        return this;
      } finally {
 +      this.activeCandidates = undefined;
 +      this.outputBeforeRestart = undefined;
        // in the finally because a throw can also leave the new track adopted, and so still live
        if (this.manuallyStopped) {
-@@ -455,16 +523,256 @@ export default abstract class LocalTrack<
+         this.log.warn(
+@@ -454,18 +529,267 @@ export default abstract class LocalTrack<
+     }
    }
-
+ 
 +  /** @internal */
 +  setCaptureAllowed(allowed: boolean) {
 +    if (this.captureAllowed === allowed) return;
@@ -2974,8 +3255,14 @@ index 3042f8d..448c9d6 100644
 +  }
 +
 +  /** @internal */
-+  async recoverCapture(recovery: CaptureRecovery, deviceId?: ConstrainDOMString) {
-+    const constraints = deviceId ? { ...this._constraints, deviceId } : this._constraints;
++  async recoverCapture(recovery: CaptureRecovery, deviceId?: ConstrainDOMString | null) {
++    let constraints: MediaTrackConstraints;
++    if (deviceId === null) {
++      const { deviceId: _deviceId, ...rest } = this._constraints;
++      constraints = rest;
++    } else {
++      constraints = deviceId ? { ...this._constraints, deviceId } : this._constraints;
++    }
 +    if (await this.restart(constraints, false, recovery)) await this.onCaptureRestarted();
 +  }
 +
@@ -3013,8 +3300,11 @@ index 3042f8d..448c9d6 100644
 +        if (!recovery.current()) return;
 +        if (capture.readyState === 'live' && !capture.muted && !this.reacquireTrack) throw error;
 +        this.log.warn('could not restart ended track', this.logContext);
-+        if (retrySpent || !eligible() || !isDeviceAcquisitionFailure(error) ||
-+            typeof error !== 'object' || !error || !('name' in error) || error.name !== 'NotReadableError') return;
++        const retryable =
++          isDeviceAcquisitionFailure(error) &&
++          ((typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotReadableError') ||
++            (error instanceof TrackInvalidError && error.message === 'New capture is browser-muted'));
++        if (retrySpent || !eligible() || !retryable) return;
 +        retrySpent = true;
 +        const deadline = performance.now() + 2500;
 +        delayedRetry = new Promise<void>(resolve => {
@@ -3136,18 +3426,18 @@ index 3042f8d..448c9d6 100644
    protected setTrackMuted(muted: boolean) {
 +    if (muted) this.revokeCapture('track muted');
      this.log.debug(`setting ${this.kind} track ${muted ? 'muted' : 'unmuted'}`, this.logContext);
-
+ 
 -    if (this.isMuted === muted && this._mediaStreamTrack.enabled !== muted) {
 +    if (this.isMuted === muted && this._mediaStreamTrack.enabled !== muted && this.mediaStreamTrack.enabled !== muted) {
        return;
      }
-
+ 
      this.isMuted = muted;
 -    this._mediaStreamTrack.enabled = !muted;
 +    this.setCaptureMediaEnabled(this.captureAllowed && !muted);
      this.emit(muted ? TrackEvent.Muted : TrackEvent.Unmuted, this);
    }
-
+ 
 +  protected setCaptureMediaEnabled(enabled: boolean) {
 +    this._mediaStreamTrack.enabled = enabled;
 +    this.mediaStreamTrack.enabled = enabled;
@@ -3155,13 +3445,15 @@ index 3042f8d..448c9d6 100644
 +
    protected get needsReAcquisition(): boolean {
      return (
-@@ -478,29 +786,47 @@ export default abstract class LocalTrack<
+       this._mediaStreamTrack.readyState !== 'live' ||
+@@ -477,31 +801,49 @@ export default abstract class LocalTrack<
+ 
    protected async handleAppVisibilityChanged() {
      await super.handleAppVisibilityChanged();
 -    if (!isMobile()) return;
 +    if (!isMobile() && !isAppleMobile() && !this.pendingRecovery?.appleMobileRetry) return;
      this.log.debug(`visibility changed, is in Background: ${this.isInBackground}`, this.logContext);
-
+ 
 -    if (!this.isInBackground && this.needsReAcquisition && !this.isUserProvided && !this.isMuted) {
 -      this.log.debug(`track needs to be reacquired, restarting ${this.source}`, this.logContext);
 -      await this.restart();
@@ -3176,7 +3468,7 @@ index 3042f8d..448c9d6 100644
 +      await this.recoverWhenAvailable(() => true, recovery => this.recoverCapture(recovery));
      }
    }
-
+ 
 -  private handleTrackMuteEvent = () =>
 -    this.debouncedTrackMuteHandler().catch(() =>
 +  private logCaptureEvent(event: 'mute' | 'unmute' | 'ended') {
@@ -3192,13 +3484,13 @@ index 3042f8d..448c9d6 100644
        this.log.debug('track mute bounce got cancelled by an unmute event', this.logContext),
      );
 +  };
-
+ 
    private debouncedTrackMuteHandler = debounce(async () => {
 -    await this.pauseUpstream();
 +    if (!this.isUserProvided && (isMobile() || isAppleMobile())) this.addAppVisibilityListener();
 +    await this.setUpstreamPaused('capture', true);
    }, 5000);
-
+ 
    private handleTrackUnmuteEvent = async () => {
 +    this.logCaptureEvent('unmute');
      this.debouncedTrackMuteHandler.cancel('unmute');
@@ -3207,20 +3499,24 @@ index 3042f8d..448c9d6 100644
 +    else if (this.captureIsCurrent(this.captureRevision)) await this.setUpstreamPaused('capture', false);
 +    if (!this.attachedElements.length) this.removeAppVisibilityListener();
    };
-
+ 
    private handleEnded = () => {
 +    this.logCaptureEvent('ended');
      if (this.isInBackground) {
        this.reacquireTrack = true;
-@@ -512,4 +838,7 @@ export default abstract class LocalTrack<
-
+     }
+@@ -511,6 +853,9 @@ export default abstract class LocalTrack<
+   };
+ 
    stop() {
 +    this.startingCapture?.removeEventListener('abort', this.discardStartingCapture);
 +    this.revokeCapture('track stopped');
 +    this.debouncedTrackMuteHandler.cancel('stop');
      this.manuallyStopped = true;
      super.stop();
-@@ -533,46 +862,68 @@ export default abstract class LocalTrack<
+ 
+@@ -532,53 +877,85 @@ export default abstract class LocalTrack<
+    * this API is unsupported on Safari < 12 due to a bug
     **/
    async pauseUpstream() {
 -    const unlock = await this.pauseUpstreamLock.lock();
@@ -3264,7 +3560,7 @@ index 3042f8d..448c9d6 100644
 +        if (reasonWasHeld !== paused) this.log.debug('upstream hold changed', { ...hold, senderAction: 'unchanged' });
          return;
        }
-
+ 
 -      this._isUpstreamPaused = true;
 -      this.emit(TrackEvent.UpstreamPaused, this);
 -      const browser = getBrowser();
@@ -3298,7 +3594,7 @@ index 3042f8d..448c9d6 100644
 +      this.emit(paused ? TrackEvent.UpstreamPaused : TrackEvent.UpstreamResumed, this);
 +    });
    }
-
+ 
 -  async resumeUpstream() {
 +  /** @internal */
 +  async withUpstreamLock<T>(operation: () => Promise<T>): Promise<T> {
@@ -3321,9 +3617,9 @@ index 3042f8d..448c9d6 100644
 +      return await operation();
      } finally {
        unlock();
-@@ -580,4 +931,14 @@ export default abstract class LocalTrack<
+     }
    }
-
+ 
 +  protected async updateBackupTracks(_sending: boolean, _replacement?: MediaStreamTrack, _recovery?: Pick<CaptureRecovery, 'candidates' | 'candidatesAreLive'>): Promise<void> {}
 +
 +  protected async bindProcessorTrack(sender: RTCRtpSender | undefined, track: MediaStreamTrack) {
@@ -3336,33 +3632,39 @@ index 3042f8d..448c9d6 100644
 +
    /**
     * Gets the RTCStatsReport for the LocalTrack's underlying RTCRtpSender
-@@ -660,5 +1021,5 @@ export default abstract class LocalTrack<
+    * See https://developer.mozilla.org/en-US/docs/Web/API/RTCStatsReport
+@@ -659,7 +1036,7 @@ export default abstract class LocalTrack<
+             attachToElement(this.processor.processedTrack, el);
            }
          }
 -        await this.sender?.replaceTrack(this.processor.processedTrack);
 +        await this.bindProcessorTrack(this.sender, this.processor.processedTrack);
        }
        this.emit(TrackEvent.TrackProcessorUpdate, this.processor);
+     } finally {
 diff --git a/src/room/track/LocalVideoTrack.ts b/src/room/track/LocalVideoTrack.ts
-index 65f72f2..35db019 100644
+index 65f72f264712bf7d3242369bdcf48f70efe4c409..35db019c30e23036c63318e56a640e97401b8043 100644
 --- a/src/room/track/LocalVideoTrack.ts
 +++ b/src/room/track/LocalVideoTrack.ts
-@@ -18,5 +18,5 @@ import { computeBitrate, monitorFrequency } from '../stats';
+@@ -17,7 +17,7 @@ import type { VideoSenderStats } from '../stats';
+ import { computeBitrate, monitorFrequency } from '../stats';
  import type { LoggerOptions } from '../types';
  import { isFireFox, isMobile, isSVCCodec, isSVCSimulcast, isWeb } from '../utils';
 -import LocalTrack from './LocalTrack';
 +import LocalTrack, { type CaptureRecovery } from './LocalTrack';
  import { Track, VideoQuality } from './Track';
  import type { TrackPublishOptions, VideoCaptureOptions, VideoCodec } from './options';
-@@ -73,4 +73,6 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ import { isBackupVideoCodec } from './options';
+@@ -72,12 +72,18 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+   /* @internal */
    lastEncodedDimensions?: Track.Dimensions;
-
+ 
 +  private senderRevision = 0;
 +
    get sender(): RTCRtpSender | undefined {
      return this._sender;
-@@ -78,5 +80,9 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
-
+   }
+ 
    set sender(sender: RTCRtpSender | undefined) {
 -    this._sender = sender;
 +    if (this._sender !== sender) {
@@ -3372,9 +3674,11 @@ index 65f72f2..35db019 100644
 +    super.sender = sender;
      if (this.degradationPreference) {
        this.setDegradationPreference(this.degradationPreference);
-@@ -136,41 +142,41 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     }
+@@ -135,43 +141,43 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     super.stop();
    }
-
+ 
 -  async pauseUpstream() {
 -    await super.pauseUpstream();
 -    for await (const sc of this.simulcastCodecs.values()) {
@@ -3409,7 +3713,7 @@ index 65f72f2..35db019 100644
 +      }
      }
    }
-
+ 
    async mute(): Promise<typeof this> {
 -    const unlock = await this.muteLock.lock();
 -    try {
@@ -3432,7 +3736,7 @@ index 65f72f2..35db019 100644
      }
 +    return super.mute();
    }
-
+ 
    async unmute(): Promise<typeof this> {
 +    const revision = this.captureRevision;
 +    this.assertCaptureCurrent(revision);
@@ -3441,15 +3745,19 @@ index 65f72f2..35db019 100644
 +      this.assertCaptureCurrent(revision);
        if (!this.isMuted) {
          this.log.debug('Track already unmuted', this.logContext);
-@@ -182,4 +188,5 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+         return this;
+@@ -181,6 +187,7 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+         this.log.debug('reacquiring camera track', this.logContext);
          await this.restart(undefined, true);
        }
 +      this.assertCaptureCurrent(revision);
        await super.unmute();
        return this;
-@@ -189,9 +196,7 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     } finally {
+@@ -188,11 +195,9 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     }
    }
-
+ 
 -  protected setTrackMuted(muted: boolean) {
 -    super.setTrackMuted(muted);
 -    for (const sc of this.simulcastCodecs.values()) {
@@ -3459,10 +3767,12 @@ index 65f72f2..35db019 100644
 +    super.setCaptureMediaEnabled(enabled);
 +    for (const sc of this.simulcastCodecs.values()) sc.mediaStreamTrack.enabled = enabled;
    }
-
-@@ -278,19 +283,9 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ 
+   async getSenderStats(): Promise<VideoSenderStats[]> {
+@@ -277,21 +282,11 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     }
      await this.restart(constraints);
-
+ 
 -    // reset cpu constrained state after track is restarted
 -    this.isCpuConstrained = false;
 -
@@ -3474,7 +3784,7 @@ index 65f72f2..35db019 100644
 -    }
 +    await this.onCaptureRestarted();
 +  }
-
+ 
 -    // The new MediaStreamTrack may have different dimensions than the previous one
 -    // (e.g. switching between cameras with different native resolutions), which would
 -    // leave the sender's encoding parameters (scaleResolutionDownBy, maxBitrate, etc.)
@@ -3484,22 +3794,28 @@ index 65f72f2..35db019 100644
 +    this.isCpuConstrained = false;
      await this.onSenderTrackSwapped();
    }
-@@ -312,4 +307,6 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ 
+@@ -311,6 +306,8 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     }
      const unlock = await this.senderLock.lock();
      try {
 +      const capture = this._mediaStreamTrack;
 +      const output = this.mediaStreamTrack;
        let dims: Track.Dimensions;
        try {
-@@ -324,4 +321,5 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
-
+         dims = await this.waitForDimensions();
+@@ -323,6 +320,7 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+       }
+ 
        if (
 +        output === capture &&
          this.lastEncodedDimensions &&
          this.lastEncodedDimensions.width === dims.width &&
-@@ -331,4 +329,10 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+         this.lastEncodedDimensions.height === dims.height
+@@ -330,14 +328,21 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+         return;
        }
-
+ 
 +      const settings = output.getSettings();
 +      const backupDimensions = { width: settings.width ?? dims.width, height: settings.height ?? dims.height };
 +      const primary = this.sender;
@@ -3508,9 +3824,9 @@ index 65f72f2..35db019 100644
 +      this.lastEncodedDimensions = undefined;
        const isScreenShare = this.source === Track.Source.ScreenShare;
        const newEncodings = computeVideoEncodings(isScreenShare, dims.width, dims.height, {
-@@ -336,7 +340,8 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+         ...this.publishOptions,
        });
-
+ 
 -      await this.applyEncodingsToSender(this.sender, newEncodings);
 -      this.encodings = newEncodings;
 -      this.lastEncodedDimensions = dims;
@@ -3518,9 +3834,11 @@ index 65f72f2..35db019 100644
 +      if (complete && this.sender === primary) {
 +        this.encodings = newEncodings;
 +      }
-
+ 
        for (const [codec, sc] of this.simulcastCodecs) {
-@@ -348,10 +353,19 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+         if (!sc.sender || sc.sender.transport?.state === 'closed') {
+@@ -347,12 +352,21 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+           continue;
          }
          const backupOpts: TrackPublishOptions = { ...this.publishOptions };
 -        const backupEncodings = computeTrackBackupEncodings(this, codec, backupOpts);
@@ -3543,14 +3861,18 @@ index 65f72f2..35db019 100644
 +        this.lastEncodedDimensions = dims;
        }
      } catch (e) {
-@@ -371,5 +385,5 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+       this.log.warn('failed to apply recomputed encodings', {
+@@ -370,7 +384,7 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+   ) {
      const params = sender.getParameters();
      if (!params.encodings || params.encodings.length !== encodings.length) {
 -      return;
 +      return false;
      }
      params.encodings.forEach((existing, idx) => {
-@@ -399,5 +413,11 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+       // preserve disabled layers (dynacast / Firefox workaround in
+@@ -398,7 +412,13 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+       ...this.logContext,
        encodings: params.encodings,
      });
 -    await sender.setParameters(params);
@@ -3562,22 +3884,28 @@ index 65f72f2..35db019 100644
 +        return false;
 +      }
    }
-
-@@ -417,5 +437,5 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ 
+   /**
+@@ -416,7 +436,7 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ 
      if (this.processor?.processedTrack) {
        for await (const sc of this.simulcastCodecs.values()) {
 -        await sc.sender?.replaceTrack(this.processor.processedTrack);
 +        await this.bindProcessorTrack(sc.sender, this.processor.processedTrack);
        }
      }
-@@ -481,4 +501,6 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+   }
+@@ -480,6 +500,8 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+     if (!simulcastCodecInfo) {
        return;
      }
 +    this.senderRevision++;
 +    this.lastEncodedDimensions = undefined;
      simulcastCodecInfo.sender = sender;
-
-@@ -540,9 +562,8 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ 
+     // the backup codec publishes over its own sender, so it needs the same degradation
+@@ -539,11 +561,10 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+               break;
              }
            }
 -        } else if (simulcastCodecInfo.encodings) {
@@ -3589,7 +3917,9 @@ index 65f72f2..35db019 100644
 +            () => this.simulcastCodecs.get(codec.codec as VideoCodec),
              codec.qualities,
              this.senderLock,
-@@ -570,11 +591,6 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+             this.isSvcPublish(codec.codec),
+@@ -569,13 +590,8 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+       return;
      }
      this.log.debug('setting publishing layers', { ...this.logContext, qualities });
 -    if (!this.sender || !this.encodings) {
@@ -3602,15 +3932,19 @@ index 65f72f2..35db019 100644
 +      () => ({ sender: this.sender, encodings: this.encodings }),
        qualities,
        this.senderLock,
-@@ -673,6 +689,5 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
-
+       isSvc,
+@@ -672,8 +688,7 @@ export default class LocalVideoTrack extends LocalTrack<Track.Kind.Video> {
+ }
+ 
  async function setPublishingLayersForSender(
 -  sender: RTCRtpSender,
 -  senderEncodings: RTCRtpEncodingParameters[],
 +  current: () => { sender?: RTCRtpSender; encodings?: RTCRtpEncodingParameters[] } | undefined,
    qualities: SubscribedQuality[],
    senderLock: Mutex,
-@@ -682,6 +697,9 @@ async function setPublishingLayersForSender(
+   isSVC: boolean,
+@@ -681,8 +696,11 @@ async function setPublishingLayersForSender(
+   logContext: Record<string, unknown>,
  ) {
    const unlock = await senderLock.lock();
 -  log.debug('setPublishingLayersForSender', { ...logContext, sender, qualities, senderEncodings });
@@ -3621,24 +3955,28 @@ index 65f72f2..35db019 100644
 +    log.debug('setPublishingLayersForSender', { ...logContext, sender, qualities, senderEncodings });
      const params = sender.getParameters();
      const { encodings } = params;
+     if (!encodings) {
 diff --git a/src/room/track/create.ts b/src/room/track/create.ts
-index 6730ac7..5872f00 100644
+index 6730ac74111c8f20c6cdc9f94665978b658af2f3..5872f007b702df6014be9de6dc1de76563f1d1ba 100644
 --- a/src/room/track/create.ts
 +++ b/src/room/track/create.ts
-@@ -32,4 +32,5 @@ export async function createLocalTracks(
+@@ -31,6 +31,7 @@ import {
+ export async function createLocalTracks(
    options?: CreateLocalTracksOptions,
    loggerOptions?: LoggerOptions,
 +  captureSignals?: { audio?: AbortSignal; video?: AbortSignal },
  ): Promise<Array<LocalTrack>> {
    options ??= {};
-@@ -97,19 +98,30 @@ export async function createLocalTracks(
+   let attemptExactMatch = false;
+@@ -96,21 +97,32 @@ export async function createLocalTracks(
+ 
    // Keep a reference to the promise on DeviceManager and await it in getLocalDevices()
    // works around iOS Safari Bug https://bugs.webkit.org/show_bug.cgi?id=179363
 +  if (captureSignals?.audio?.aborted) constraints.audio = false;
 +  if (captureSignals?.video?.aborted) constraints.video = false;
 +  if (captureSignals && !constraints.audio && !constraints.video) throw new DOMException('Capture was revoked', 'AbortError');
    const mediaPromise = navigator.mediaDevices.getUserMedia(constraints);
-
+ 
 -  if (internalOptions.audio) {
 +  if (constraints.audio) {
      DeviceManager.userMediaPromiseMap.set('audioinput', mediaPromise);
@@ -3665,7 +4003,9 @@ index 6730ac7..5872f00 100644
 +        }
          let trackConstraints: MediaTrackConstraints | undefined;
          const conOrBool = isAudio ? constraints.audio : constraints.video;
-@@ -137,15 +149,32 @@ export async function createLocalTracks(
+         if (typeof conOrBool !== 'boolean') {
+@@ -136,17 +148,34 @@ export async function createLocalTracks(
+           track.source = Track.Source.Microphone;
          }
          track.mediaStream = stream;
 -
@@ -3705,9 +4045,12 @@ index 6730ac7..5872f00 100644
 +    for (const track of created) track.stop();
      if (!attemptExactMatch) {
        throw e;
-@@ -158,4 +187,5 @@ export async function createLocalTracks(
+     }
+@@ -157,6 +186,7 @@ export async function createLocalTracks(
+         video: retryVideoOptions,
        },
        loggerOptions,
 +      captureSignals,
      );
    }
+ }

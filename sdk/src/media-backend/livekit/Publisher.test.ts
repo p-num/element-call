@@ -321,6 +321,46 @@ describe("Publisher", () => {
         expect(participant.unpublishTrack).toHaveBeenCalledWith(t, true);
       expect(participant.trackPublications.size).toBe(0);
     });
+
+    it("observes recovered capture even when no track exists yet until LocalTrackPublished arrives", async () => {
+      await publisher.startPublishing();
+      const onReady = vi.fn();
+      const stop = publisher.observeRecoveredCapture("camera", onReady);
+      await flushPromises();
+      expect(onReady).not.toHaveBeenCalled();
+
+      const liveTrack = {
+        id: "cam-live",
+        readyState: "live",
+        enabled: true,
+        muted: false,
+      } as unknown as MediaStreamTrack;
+      const publishedTrack = Object.assign(
+        new EventEmitter(),
+        fakeLocalTrack(Track.Source.Camera),
+        {
+          isStopped: false,
+          mediaStreamTrack: liveTrack,
+          mediaStream: { getTracks: () => [liveTrack] },
+          sender: { track: liveTrack, transport: { state: "connected" } },
+        },
+      ) as unknown as LocalTrack;
+      const publication = {
+        track: publishedTrack,
+        source: Track.Source.Camera,
+        trackSid: "TR_late",
+        isMuted: false,
+      } as unknown as LocalTrackPublication;
+      participant.trackPublications.set(publication.trackSid, publication);
+      participant.emit(ParticipantEvent.LocalTrackPublished, publication);
+      await flushPromises();
+
+      expect(onReady).toHaveBeenCalledOnce();
+      stop();
+      publishedTrack.emit("restarted");
+      await flushPromises();
+      expect(onReady).toHaveBeenCalledOnce();
+    });
   });
 });
 

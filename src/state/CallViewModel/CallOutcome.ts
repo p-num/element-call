@@ -127,6 +127,12 @@ export function buildCallOutcomeContent(
   return content;
 }
 
+const RTC_NOTIFICATION_EVENT_TYPES: ReadonlySet<string> = new Set([
+  EventType.RTCNotification,
+  "m.rtc.notification",
+  "org.matrix.msc4310.rtc.notification",
+]);
+
 /**
  * Most recent active ringing `m.rtc.notification` in the live timeline not sent
  * by us, bounded by the notification's `lifetime` and a maximum recency window
@@ -140,7 +146,7 @@ export function findRelatedRtcNotificationEventId(
   const events = room.getLiveTimeline().getEvents();
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (event.getType() !== EventType.RTCNotification) continue;
+    if (!RTC_NOTIFICATION_EVENT_TYPES.has(event.getType())) continue;
     const sender = event.getSender();
     if (!sender || sender === localUserId) continue;
 

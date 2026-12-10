@@ -49,6 +49,13 @@ const coreFields: Fields = {
   attemptId: uuid,
   callKind: oneOf("dm", "group"),
 };
+const hostAppVersion = (value: unknown): boolean =>
+  typeof value === "string" &&
+  (value === "unknown" || /^\d{1,8}(?:\.\d{1,8}){1,3}$/.test(value));
+const hostAppBuild = (value: unknown): boolean =>
+  typeof value === "string" &&
+  (value === "unknown" || /^\d{1,18}$/.test(value));
+
 const supplementaryFields: Fields = {
   schemaVersion: (value) => value === 1,
   eventSource: oneOf("component"),
@@ -153,6 +160,9 @@ const callEventFields = new Map<
     {
       required: {
         ...supplementaryFields,
+        callPlatform: oneOf("web", "ios", "android"),
+        hostAppVersion,
+        hostAppBuild,
         correlationKind: oneOf("binding", "edgeAndAlias", "invitation"),
       },
       optional: {
@@ -216,6 +226,16 @@ function hasRequiredContext(
   if (eventName === "CallFailure" && properties.phase === "joining")
     return properties.stage !== undefined && properties.step !== undefined;
   if (eventName === "CallCorrelation") {
+    const nativeHost =
+      properties.callPlatform === "ios" ||
+      properties.callPlatform === "android";
+    const unknownHost =
+      properties.hostAppVersion === "unknown" &&
+      properties.hostAppBuild === "unknown";
+    const knownHost =
+      properties.hostAppVersion !== "unknown" &&
+      properties.hostAppBuild !== "unknown";
+    if (nativeHost ? !knownHost : !unknownHost) return false;
     if (properties.correlationKind === "invitation")
       return (
         properties.invitationId !== undefined &&

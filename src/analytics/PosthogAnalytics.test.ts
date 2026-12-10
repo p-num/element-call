@@ -633,6 +633,69 @@ describe("identifying the user", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("projects acknowledged native host metadata on CallCorrelation and rejects mismatched values", async () => {
+    const { init, send } = observePosthogRequests();
+    startScopedWidget(widgetId);
+    const sdk = init.mock.results[0].value as PostHog;
+    const digest = "a".repeat(64);
+    // Valid acknowledged iOS CallCorrelation
+    sdk.capture("CallCorrelation", {
+      ...scopedCore,
+      ...scopedSupplementary,
+      callPlatform: "ios",
+      hostAppVersion: "1.3.20",
+      hostAppBuild: "86",
+      correlationKind: "binding",
+      participationId: digest,
+      canonicalRoot: digest,
+    });
+    // Rejected: native callPlatform paired with unknown host version/build
+    sdk.capture("CallCorrelation", {
+      ...scopedCore,
+      ...scopedSupplementary,
+      callPlatform: "ios",
+      hostAppVersion: "unknown",
+      hostAppBuild: "86",
+      correlationKind: "binding",
+      participationId: digest,
+      canonicalRoot: digest,
+    });
+    // Rejected: web callPlatform paired with native host version/build
+    sdk.capture("CallCorrelation", {
+      ...scopedCore,
+      ...scopedSupplementary,
+      callPlatform: "web",
+      hostAppVersion: "1.3.20",
+      hostAppBuild: "86",
+      correlationKind: "binding",
+      participationId: digest,
+      canonicalRoot: digest,
+    });
+    // Rejected: CallLifecycle still requires web / unknown
+    sdk.capture("CallLifecycle", {
+      ...scopedCore,
+      ...scopedSupplementary,
+      callPlatform: "ios",
+      hostAppVersion: "1.3.20",
+      hostAppBuild: "86",
+      phase: "connected",
+    });
+
+    await Promise.resolve();
+    expect(send).toHaveBeenCalledOnce();
+    expect(parsePosthogBody(send.mock.calls[0][0]).batch[0]).toMatchObject({
+      event: "CallCorrelation",
+      properties: {
+        callPlatform: "ios",
+        hostAppVersion: "1.3.20",
+        hostAppBuild: "86",
+        correlationKind: "binding",
+        participationId: digest,
+        canonicalRoot: digest,
+      },
+    });
+  });
+
   it("projects only issue #411 events onto the mobile widget wire payload", async () => {
     const { init, send } = observePosthogRequests();
     const analytics = startScopedWidget(widgetId);

@@ -19,7 +19,7 @@ import { prefetchSounds } from "../soundUtils";
 vi.mock("../useAudioContext");
 vi.mock("../soundUtils");
 
-test("ringtone plays on loop while ringing", () => {
+test("ringtone plays on loop only after remoteAlert confirms ringing", () => {
   (prefetchSounds as MockedFunction<typeof prefetchSounds>).mockResolvedValue({
     sound: new ArrayBuffer(0),
   });
@@ -34,6 +34,7 @@ test("ringtone plays on loop while ringing", () => {
   const pickupState$ = new BehaviorSubject<"ringing" | "timeout" | "decline">(
     "ringing",
   );
+  const remoteAlert$ = new BehaviorSubject(false);
   const vm = createRingingMedia({
     id: aliceId,
     userId: alice.userId,
@@ -41,10 +42,16 @@ test("ringtone plays on loop while ringing", () => {
     mxcAvatarUrl$: constant(undefined),
     intent: "audio",
     pickupState$,
+    remoteAlert$,
   });
 
-  // Begin ringing
+  // Calling… before org.letro.call.remote_alert arrives: no ringback tone
   render(<RingingAudioRenderer vm={vm} muted={false} />);
+  expect(playSoundLooping).not.toHaveBeenCalled();
+  expect(endSoundLooping).not.toHaveBeenCalled();
+
+  // Remote alert confirms Ringing…: ringback tone starts looping
+  act(() => remoteAlert$.next(true));
   expect(playSoundLooping).toHaveBeenCalledExactlyOnceWith(
     "ringtone",
     expect.any(Number),
@@ -62,6 +69,30 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
 });
+
+test("stops ringback tone if remoteAlert returns to false while still ringing", () => {
+  const stop = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(useAudioContext).mockReturnValue({
+    playSound: vi.fn(),
+    playSoundLooping: vi.fn().mockReturnValue(stop),
+    soundDuration: { ringtone: 1 },
+  });
+  const remoteAlert$ = new BehaviorSubject(true);
+  const vm = createRingingMedia({
+    id: aliceId,
+    userId: alice.userId,
+    displayName$: constant("Alice"),
+    mxcAvatarUrl$: constant(undefined),
+    intent: "audio",
+    pickupState$: constant("ringing" as const),
+    remoteAlert$,
+  });
+  render(<RingingAudioRenderer vm={vm} muted={false} />);
+  expect(stop).not.toHaveBeenCalled();
+  act(() => remoteAlert$.next(false));
+  expect(stop).toHaveBeenCalledOnce();
+});
+
 test("restarts ringing for changed audio and stops when muted", () => {
   const stop = vi.fn().mockResolvedValue(undefined);
   const first = {
@@ -78,6 +109,7 @@ test("restarts ringing for changed audio and stops when muted", () => {
     mxcAvatarUrl$: constant(undefined),
     intent: "audio",
     pickupState$: constant("ringing" as const),
+    remoteAlert$: constant(true),
   });
   const view = render(<RingingAudioRenderer vm={vm} muted={false} />);
   vi.mocked(useAudioContext).mockReturnValue(first);

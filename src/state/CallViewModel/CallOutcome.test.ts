@@ -244,6 +244,28 @@ describe("findRelatedRtcNotificationEventId", () => {
     ).toBe("$latest");
   });
 
+  it.each([
+    EventType.RTCNotification,
+    "m.rtc.notification",
+    "org.matrix.msc4310.rtc.notification",
+  ])("accepts %s ring notifications", (eventType) => {
+    const room = {
+      getLiveTimeline: () => ({
+        getEvents: () => [
+          timelineEvent({
+            type: eventType,
+            id: `$notify-${eventType}`,
+            ts: now - 5_000,
+          }),
+        ],
+      }),
+    };
+
+    expect(
+      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
+    ).toBe(`$notify-${eventType}`);
+  });
+
   it("ignores non-ring notifications", () => {
     const room = {
       getLiveTimeline: () => ({

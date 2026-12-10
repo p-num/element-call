@@ -169,17 +169,30 @@ export class Publisher {
     onReady: () => void,
   ): () => void {
     const participant = this.room.localParticipant;
-    const publication = participant.getTrackPublication(livekitSources[source]);
-    const track = publication?.track;
-    if (!track) return () => {};
+    const livekitSource = livekitSources[source];
+    let disposed = false;
+    let observedPublication: LocalTrackPublication | undefined;
+    let observedTrack: LocalTrackPublication["track"] | undefined;
+
+    const detachTrack = (): void => {
+      if (!observedTrack) return;
+      observedTrack.off(TrackEvent.Restarted, check);
+      observedTrack.off(TrackEvent.UpstreamResumed, check);
+      observedTrack = undefined;
+      observedPublication = undefined;
+    };
+
     const check = (): void => {
+      if (disposed) return;
+      const publication = observedPublication;
+      const track = observedTrack;
+      if (!publication || !track) return;
       const output = track.mediaStreamTrack;
       const raw = track.mediaStream?.getTracks()[0] ?? output;
       if (
         this.shouldPublish &&
         this.captureAdmission &&
-        participant.getTrackPublication(livekitSources[source]) ===
-          publication &&
+        participant.getTrackPublication(livekitSource) === publication &&
         publication.track === track &&
         !track.isStopped &&
         !track.isMuted &&
@@ -195,12 +208,35 @@ export class Publisher {
       )
         onReady();
     };
-    track.on(TrackEvent.Restarted, check);
-    track.on(TrackEvent.UpstreamResumed, check);
-    queueMicrotask(check);
+
+    const attachPublication = (
+      publication: LocalTrackPublication | undefined,
+    ): void => {
+      const track = publication?.track;
+      if (publication === observedPublication && track === observedTrack) {
+        if (track) check();
+        return;
+      }
+      detachTrack();
+      if (!publication || !track) return;
+      observedPublication = publication;
+      observedTrack = track;
+      track.on(TrackEvent.Restarted, check);
+      track.on(TrackEvent.UpstreamResumed, check);
+      queueMicrotask(check);
+    };
+
+    const onPublished = (publication: LocalTrackPublication): void => {
+      if (disposed || publication.source !== livekitSource) return;
+      attachPublication(publication);
+    };
+
+    participant.on(ParticipantEvent.LocalTrackPublished, onPublished);
+    attachPublication(participant.getTrackPublication(livekitSource));
     return () => {
-      track.off(TrackEvent.Restarted, check);
-      track.off(TrackEvent.UpstreamResumed, check);
+      disposed = true;
+      participant.off(ParticipantEvent.LocalTrackPublished, onPublished);
+      detachTrack();
     };
   }
 

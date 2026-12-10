@@ -5,6 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
+import { type Room as LivekitRoom, RoomEvent } from "livekit-client";
 import { type MatrixClient } from "matrix-js-sdk";
 import { type Logger } from "matrix-js-sdk/lib/logger";
 import {
@@ -26,7 +27,7 @@ import {
 import { type ResolvedTransport, type RTCMember } from "../../api";
 import { type MediaQuality } from "../../config";
 import { MatrixRTCError } from "../../errors";
-import { type MemberMedia } from "../../media-api";
+import { type CallInterruption, type MemberMedia } from "../../media-api";
 import { type Behavior, constant } from "../../reactive/Behavior";
 import {
   Epoch,
@@ -145,6 +146,13 @@ export function createLivekitBackend(
     encryptionSystem,
     logger,
   });
+
+  observeAudioPlaybackRecovery(
+    scope,
+    connectionMap$,
+    localMedia_.interruption$,
+    logger,
+  );
 
   const peerInterruptionStatus$ =
     interrupted$ === undefined
@@ -311,6 +319,91 @@ export function createLivekitBackend(
     sendData,
     data$,
   };
+}
+
+/**
+ * Retries remote audio playback via `room.startAudio()` when LiveKit reports
+ * blocked playback (`RoomEvent.AudioPlaybackStatusChanged`) outside an active
+ * interruption or when interruption recovery finishes while `!room.canPlaybackAudio`.
+ */
+function observeAudioPlaybackRecovery(
+  scope: ObservableScope,
+  connectionMap$: Behavior<Epoch<ConnectionMap>>,
+  interruption$: Behavior<CallInterruption>,
+  logger: Logger,
+): void {
+  const log = logger.getChild("[AudioPlayback]");
+  const isBlockedPhase = (kind: CallInterruption["kind"]): boolean =>
+    kind === "interrupted" || kind === "resuming";
+  type RoomState = {
+    onStatusChanged: (canPlayback: boolean) => void;
+    retriedBlocked: boolean;
+  };
+  const tracked = new Map<LivekitRoom, RoomState>();
+
+  const retryPlayback = (room: LivekitRoom, state: RoomState): void => {
+    if (
+      isBlockedPhase(interruption$.value.kind) ||
+      room.canPlaybackAudio !== false ||
+      typeof room.startAudio !== "function" ||
+      state.retriedBlocked
+    )
+      return;
+    state.retriedBlocked = true;
+    void room.startAudio().catch((error: unknown) => {
+      log.warn("Could not resume remote audio playback", error);
+    });
+  };
+
+  const untrack = (room: LivekitRoom): void => {
+    const state = tracked.get(room);
+    if (!state) return;
+    room.off(RoomEvent.AudioPlaybackStatusChanged, state.onStatusChanged);
+    tracked.delete(room);
+  };
+
+  const track = (room: LivekitRoom): void => {
+    if (tracked.has(room)) return;
+    const state: RoomState = {
+      retriedBlocked: false,
+      onStatusChanged: (canPlayback: boolean) => {
+        if (canPlayback) {
+          state.retriedBlocked = false;
+          return;
+        }
+        retryPlayback(room, state);
+      },
+    };
+    tracked.set(room, state);
+    room.on(RoomEvent.AudioPlaybackStatusChanged, state.onStatusChanged);
+  };
+
+  connectionMap$.pipe(scope.bind()).subscribe(({ value: connections }) => {
+    const current = new Set(
+      connections.getConnections().map((connection) => connection.livekitRoom),
+    );
+    for (const room of tracked.keys()) if (!current.has(room)) untrack(room);
+    for (const room of current) track(room);
+  });
+
+  let previousKind = interruption$.value.kind;
+  interruption$.pipe(scope.bind()).subscribe((state) => {
+    const leftBlocked =
+      isBlockedPhase(previousKind) && !isBlockedPhase(state.kind);
+    const recoveredToNormal =
+      previousKind !== "normal" && state.kind === "normal";
+    if (leftBlocked || recoveredToNormal) {
+      for (const [room, roomState] of tracked) {
+        roomState.retriedBlocked = false;
+        retryPlayback(room, roomState);
+      }
+    }
+    previousKind = state.kind;
+  });
+
+  scope.onEnd(() => {
+    for (const room of tracked.keys()) untrack(room);
+  });
 }
 
 /** Resolves once the connection holds its token; rejects with its error otherwise. */
