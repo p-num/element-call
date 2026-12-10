@@ -124,6 +124,7 @@ import {
   createCallTelemetry,
   observeCallTelemetry,
 } from "../state/CallTelemetry";
+import { observeCallOutcome } from "../state/CallViewModel/observeCallOutcome";
 
 declare module "react" {
   interface CSSProperties {
@@ -237,7 +238,23 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
     );
     setVm(vm);
 
-    vm.leave$.pipe(scope.bind()).subscribe((reason) => {
+    const localUserId = props.client.getUserId();
+    const leaveWithOutcome$ =
+      localUserId === null
+        ? vm.leave$
+        : observeCallOutcome({
+            scope,
+            client: props.client,
+            room: props.matrixRoom,
+            leave$: vm.leave$,
+            sentCallNotification$,
+            remotePresent$: vm.remoteMembers$.pipe(
+              map((remote) => remote.length > 0),
+            ),
+            localUserId,
+          });
+
+    leaveWithOutcome$.pipe(scope.bind()).subscribe((reason) => {
       telemetry.end(
         reason === "timeout"
           ? "unanswered"

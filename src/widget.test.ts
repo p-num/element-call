@@ -57,7 +57,6 @@ describe("widget", () => {
     expect(configInitSpy).toHaveBeenCalled();
     const sendEvent = [
       EventType.CallNotify, // Sent as a deprecated fallback
-      EventType.RTCNotification,
     ];
     const sendRecvEvent = [
       "org.matrix.rageshake_request",
@@ -65,8 +64,10 @@ describe("widget", () => {
       EventType.Reaction,
       EventType.RoomRedaction,
       ElementCallReactionEventType,
+      EventType.RTCNotification,
       EventType.RTCDecline,
       EventType.RTCMembership,
+      "org.letro.call.outcome",
     ];
 
     const sendState = [
