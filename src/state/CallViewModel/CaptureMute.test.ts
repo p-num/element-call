@@ -101,6 +101,32 @@ describe.each(["microphone", "camera"] as const)(
       expect(call.mute.enabled$.value).toBe(true);
     });
 
+    it("keeps accepted On in the SDK when hold clears before input enumeration", async () => {
+      const call = captureCall(source, {
+        initiallyEnabled: true,
+        prepare: (fixture) =>
+          captureJoinPlan(fixture.muteStates, fixture.mediaDevices, {}),
+      });
+      const accepted = vi.mocked(call.participation.setCaptureIntent);
+      const ownValues = () =>
+        accepted.mock.calls
+          .filter(([request]) => request.source === source)
+          .map(([, enabled]) => enabled);
+      expect(ownValues()).toEqual([true]);
+      call.held$.next(true);
+      call.available$.next(new Map());
+      call.held$.next(false);
+      expect(ownValues()).toEqual([true]);
+      expect(call.mute.enabled$.value).toBe(false);
+      call.available$.next(
+        new Map([["input", { type: "name", name: "Input" }]]),
+      );
+      expect(ownValues()).toEqual([true]);
+      call.mute.setEnabled$.value?.(false);
+      expect(ownValues()).toEqual([true, false]);
+      await flushPromises();
+    });
+
     it("projects SDK recovery without rewriting accepted capture intent", async () => {
       const call = captureCall(source, {
         initiallyEnabled: true,

@@ -532,3 +532,19 @@ law recovery_does_not_restore_after_off:
 
 law unrelated_recovery_cannot_restore_on:
   {shown(advance(unavailable(joined(True{})), P.CaptureAvailable{2n, True{}})) == False{} : Bool}
+
+
+def release_without_input(s: P.State) -> P.State:
+  advance(s, P.Eligibility{False{}, False{}, False{}})
+
+law hold_release_retains_sdk_on_before_enumeration:
+  {P.view(release_without_input(hold(joined(True{})))) == P.View{False{}, False{}, 0n, P.JoinDecision{3n, False{}}, True{}} : P.View}
+
+law forced_mute_during_enumeration_gap_revokes_sdk_on:
+  {accepted_intent(P.view(advance(release_without_input(hold(joined(True{}))), P.Eligibility{False{}, True{}, False{}}))) == False{} : Bool}
+
+law hold_off_cannot_reappear_during_enumeration_gap:
+  {accepted_intent(P.view(release_without_input(set(hold(joined(True{})), False{})))) == False{} : Bool}
+
+law enumerating_after_hold_preserves_sdk_on:
+  {accepted_intent(P.view(release(release_without_input(hold(joined(True{})))))) == True{} : Bool}

@@ -125,8 +125,8 @@ def view(state: State) -> View:
     case Ended{}:
       View{False{}, False{}, 0n, JoinDecision{0n, False{}}, False{}}
     case Live{Active{Decision{+intent, revision}, Access{+eligible, epoch, +held}, Binding{_, _, _, slot}, Feedback{reported, _, unavailable}, Work{_, +entries, repair}}}:
-      +accepted = eligible && wants_on(intent)
-      +shown = Bool.pick(Bool, held, accepted, eligible && reported && Bool.not(unavailable))
+      accepted = wants_on(intent) && (eligible || permission(intent))
+      +shown = eligible && Bool.pick(Bool, held, wants_on(intent), reported && Bool.not(unavailable))
       publish = permission(intent) && shown && Bool.not(held) && empty(entries) && Bool.not(repair) && Bool.not(awaiting(slot))
       View{shown, eligible && Bool.not(held) && Bool.not(empty(entries)), Bool.pick(Nat, eligible, epoch, 0n), JoinDecision{revision, publish}, accepted}
 
@@ -292,25 +292,31 @@ def eligibility(was: Bool, now: Bool, s: Session) -> Transition:
     case _ _:
       idle(s)
 
-def change_hold(s: Session, +eligible: Bool, +held: Bool) -> Transition:
-  Active{Decision{+intent, rev}, Access{was_eligible, +epoch, _}, b, _, Work{n, entries, _}} = s
+def change_hold(s: Session, +eligible: Bool, +held: Bool, forced: Bool) -> Transition:
+  Active{Decision{+intent, rev}, Access{+was_eligible, +epoch, _}, b, _, Work{n, entries, _}} = s
   +enabled = eligible && wants_on(intent)
   control = Bool.pick(Nat, Bool.xor(was_eligible, eligible), 1n+epoch, epoch)
-  idle(Active{Decision{choice(wants_on(intent), eligible), 1n+rev}, Access{eligible, control, held}, snapshot(b), Feedback{enabled, None{}, False{}}, Work{n, entries, False{}}})
+  keep_sdk_intent = Bool.not(held) && Bool.not(forced) && was_eligible
+  idle(Active{Decision{choice(wants_on(intent), eligible || keep_sdk_intent), 1n+rev}, Access{eligible, control, held}, snapshot(b), Feedback{enabled, None{}, False{}}, Work{n, entries, False{}}})
 
-def apply_access(changed_hold: Bool, +was_eligible: Bool, +eligible: Bool, +held: Bool, +s: Session) -> Transition:
+def live_access(+s: Session, +was_eligible: Bool, eligible: Bool, forced: Bool) -> Transition:
+  Active{Decision{intent, _}, _, _, _, _} = s
+  revoked = forced && Bool.not(was_eligible) && permission(intent)
+  Bool.pick(Transition, revoked, lose(s), eligibility(was_eligible, eligible, s))
+
+def apply_access(changed_hold: Bool, +was_eligible: Bool, +eligible: Bool, +held: Bool, forced: Bool, +s: Session) -> Transition:
   match changed_hold held:
     case True{} _:
-      change_hold(s, eligible, held)
+      change_hold(s, eligible, held, forced)
     case False{} True{}:
-      Bool.pick(Transition, Bool.xor(was_eligible, eligible), change_hold(s, eligible, True{}), idle(s))
+      Bool.pick(Transition, Bool.xor(was_eligible, eligible), change_hold(s, eligible, True{}, forced), idle(s))
     case False{} False{}:
-      eligibility(was_eligible, eligible, s)
+      live_access(s, was_eligible, eligible, forced)
 
-def update_access(+s: Session, available: Bool, forced: Bool, +held: Bool) -> Transition:
+def update_access(+s: Session, available: Bool, +forced: Bool, +held: Bool) -> Transition:
   Active{_, Access{was_eligible, _, was_held}, _, _, _} = s
   eligible = Bool.not(forced) && (available || held)
-  apply_access(Bool.xor(was_held, held), was_eligible, eligible, held, s)
+  apply_access(Bool.xor(was_held, held), was_eligible, eligible, held, forced, s)
 
 def capture_available(valid: Bool, available: Bool, +s: Session) -> Transition:
   match valid available s:

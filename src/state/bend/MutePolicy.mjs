@@ -264,8 +264,9 @@ function $view(_state_0) {
     const _t_5 = _t_0["work"];
     const _entries_0 = _t_5["pending"];
     const _repair_0 = _t_5["repair"];
-    const _accepted_0 = $$Bool_and(_eligible_0, $$wants_on(_intent_0));
-    const _shown_0 = $$Bool_pick(_held_0, _accepted_0, $$Bool_and($$Bool_and(_eligible_0, _reported_0), $$Bool_not(_unavailable_0)));
+    const _x_0 = $$permission(_intent_0);
+    const _accepted_0 = $$Bool_and($$wants_on(_intent_0), (_eligible_0 || _x_0));
+    const _shown_0 = $$Bool_and(_eligible_0, $$Bool_pick(_held_0, $$wants_on(_intent_0), $$Bool_and(_reported_0, $$Bool_not(_unavailable_0))));
     const _publish_0 = $$Bool_and($$Bool_and($$Bool_and($$Bool_and($$Bool_and($$permission(_intent_0), _shown_0), $$Bool_not(_held_0)), $$empty(_entries_0)), $$Bool_not(_repair_0)), $$Bool_not($$awaiting(_slot_0)));
     return {$: "View", "enabled": _shown_0, "syncing": $$Bool_and($$Bool_and(_eligible_0, $$Bool_not(_held_0)), $$Bool_not($$empty(_entries_0))), "control": $$Bool_pick(_eligible_0, _epoch_0, 0), "join": {$: "JoinDecision", "revision": _revision_0, "publish": _publish_0}, "intent": _accepted_0};
   }
@@ -681,7 +682,7 @@ function $eligibility(_was_0, _now_0, _s_0) {
   }
 }
 
-function $change_hold(_s_0, _eligible_0, _held_0) {
+function $change_hold(_s_0, _eligible_0, _held_0, _forced_0) {
   const _t_0 = _s_0["decision"];
   const _intent_0 = _t_0["intent"];
   const _rev_0 = _t_0["revision"];
@@ -694,17 +695,30 @@ function $change_hold(_s_0, _eligible_0, _held_0) {
   const _entries_0 = _t_2["pending"];
   const _enabled_0 = $$Bool_and(_eligible_0, $$wants_on(_intent_0));
   const _control_0 = $$Bool_pick((_was_eligible_0 !== _eligible_0), nat_chk(_epoch_0 + 1), _epoch_0);
-  return $idle({$: "Active", "decision": {$: "Decision", "intent": $$choice($$wants_on(_intent_0), _eligible_0), "revision": nat_chk(_rev_0 + 1)}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _control_0, "held": _held_0}, "binding": $$snapshot(_b_0), "feedback": {$: "Feedback", "reported": _enabled_0, "confidence": {$: "None"}, "unavailable": false}, "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": false}});
+  const _keep_sdk_intent_0 = $$Bool_and($$Bool_and($$Bool_not(_held_0), $$Bool_not(_forced_0)), _was_eligible_0);
+  return $idle({$: "Active", "decision": {$: "Decision", "intent": $$choice($$wants_on(_intent_0), (_eligible_0 || _keep_sdk_intent_0)), "revision": nat_chk(_rev_0 + 1)}, "access": {$: "Access", "eligible": _eligible_0, "epoch": _control_0, "held": _held_0}, "binding": $$snapshot(_b_0), "feedback": {$: "Feedback", "reported": _enabled_0, "confidence": {$: "None"}, "unavailable": false}, "work": {$: "Work", "issued": _n_0, "pending": _entries_0, "repair": false}});
 }
 
-function $apply_access(_changed_hold_0, _was_eligible_0, _eligible_0, _held_0, _s_0) {
+function $live_access(_s_0, _was_eligible_0, _eligible_0, _forced_0) {
+  const _t_0 = _s_0["decision"];
+  const _intent_0 = _t_0["intent"];
+  const __0 = _t_0["revision"];
+  const __1 = _s_0["access"];
+  const __2 = _s_0["binding"];
+  const __3 = _s_0["feedback"];
+  const __4 = _s_0["work"];
+  const _revoked_0 = $$Bool_and($$Bool_and(_forced_0, $$Bool_not(_was_eligible_0)), $$permission(_intent_0));
+  return $Bool_pick(_revoked_0, $$lose({$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": __1, "binding": __2, "feedback": __3, "work": __4}), $$eligibility(_was_eligible_0, _eligible_0, {$: "Active", "decision": {$: "Decision", "intent": _intent_0, "revision": __0}, "access": __1, "binding": __2, "feedback": __3, "work": __4}));
+}
+
+function $apply_access(_changed_hold_0, _was_eligible_0, _eligible_0, _held_0, _forced_0, _s_0) {
   if (_changed_hold_0) {
-    return $change_hold(_s_0, _eligible_0, _held_0);
+    return $change_hold(_s_0, _eligible_0, _held_0, _forced_0);
   } else {
     if (_held_0) {
-      return $Bool_pick((_was_eligible_0 !== _eligible_0), $$change_hold(_s_0, _eligible_0, true), $$idle(_s_0));
+      return $Bool_pick((_was_eligible_0 !== _eligible_0), $$change_hold(_s_0, _eligible_0, true, _forced_0), $$idle(_s_0));
     } else {
-      return $eligibility(_was_eligible_0, _eligible_0, _s_0);
+      return $live_access(_s_0, _was_eligible_0, _eligible_0, _forced_0);
     }
   }
 }
@@ -719,7 +733,7 @@ function $update_access(_s_0, _available_0, _forced_0, _held_0) {
   const __3 = _s_0["feedback"];
   const __4 = _s_0["work"];
   const _eligible_0 = $$Bool_and($$Bool_not(_forced_0), (_available_0 || _held_0));
-  return $apply_access((_was_held_0 !== _held_0), _was_eligible_0, _eligible_0, _held_0, {$: "Active", "decision": __0, "access": {$: "Access", "eligible": _was_eligible_0, "epoch": __1, "held": _was_held_0}, "binding": __2, "feedback": __3, "work": __4});
+  return $apply_access((_was_held_0 !== _held_0), _was_eligible_0, _eligible_0, _held_0, _forced_0, {$: "Active", "decision": __0, "access": {$: "Access", "eligible": _was_eligible_0, "epoch": __1, "held": _was_held_0}, "binding": __2, "feedback": __3, "work": __4});
 }
 
 function $capture_available(_valid_0, _available_0, _s_0) {
@@ -1333,10 +1347,10 @@ function $Cmp_is_eq(_c_0) {
 const $$choice = $choice;
 const $$lobby = $lobby;
 const $$wants_on = $wants_on;
+const $$permission = $permission;
 const $$Bool_and = $Bool_and;
 const $$Bool_not = $Bool_not;
 const $$Bool_pick = $Bool_pick;
-const $$permission = $permission;
 const $$empty = $empty;
 const $$awaiting = $awaiting;
 const $$retire_receipt = $retire_receipt;
@@ -1353,6 +1367,8 @@ const $$idle = $idle;
 const $$held_choice = $held_choice;
 const $$choose = $choose;
 const $$needs_restored_mute = $needs_restored_mute;
+const $$lose = $lose;
+const $$eligibility = $eligibility;
 const $$change_hold = $change_hold;
 const $$present = $present;
 const $$Nat_is_eq = $Nat_is_eq;
@@ -1404,8 +1420,9 @@ const $$authority = $authority;export default {
   "needs_restored_mute": run_lib((a0,a1) => run_loop($needs_restored_mute(a0,a1)), 2),
   "restore": run_lib((a0) => run_loop($restore(a0)), 1),
   "eligibility": run_lib((a0,a1,a2) => run_loop($eligibility(a0,a1,a2)), 3),
-  "change_hold": run_lib((a0,a1,a2) => run_loop($change_hold(a0,a1,a2)), 3),
-  "apply_access": run_lib((a0,a1,a2,a3,a4) => run_loop($apply_access(a0,a1,a2,a3,a4)), 5),
+  "change_hold": run_lib((a0,a1,a2,a3) => run_loop($change_hold(a0,a1,a2,a3)), 4),
+  "live_access": run_lib((a0,a1,a2,a3) => run_loop($live_access(a0,a1,a2,a3)), 4),
+  "apply_access": run_lib((a0,a1,a2,a3,a4,a5) => run_loop($apply_access(a0,a1,a2,a3,a4,a5)), 6),
   "update_access": run_lib((a0,a1,a2,a3) => run_loop($update_access(a0,a1,a2,a3)), 4),
   "capture_available": run_lib((a0,a1,a2) => run_loop($capture_available(a0,a1,a2)), 3),
   "observed": run_lib((a0,a1) => run_loop($observed(a0,a1)), 2),

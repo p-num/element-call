@@ -397,3 +397,19 @@ def L.recovery_does_not_restore_after_off():
 
 def L.unrelated_recovery_cannot_restore_on():
   {==}
+
+
+def L.hold_release_retains_sdk_on_before_enumeration():
+  {==}
+
+
+def L.forced_mute_during_enumeration_gap_revokes_sdk_on():
+  {==}
+
+
+def L.hold_off_cannot_reappear_during_enumeration_gap():
+  {==}
+
+
+def L.enumerating_after_hold_preserves_sdk_on():
+  {==}

@@ -57,6 +57,11 @@ function checkMutations(scratch) {
   const program = readFileSync(source, "utf8");
   const mutations = [
     {
+      law: "hold_release_retains_sdk_on_before_enumeration",
+      rule: "keep_sdk_intent = Bool.not(held) && Bool.not(forced) && was_eligible",
+      broken: "keep_sdk_intent = {False{} : Bool}",
+    },
+    {
       law: "hold_blocks_publish_but_keeps_saved_on",
       rule: "permission(intent) && shown && Bool.not(held) && empty(entries)",
       broken: "permission(intent) && shown && empty(entries)",
