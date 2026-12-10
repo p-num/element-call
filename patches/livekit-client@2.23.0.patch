@@ -310,7 +310,7 @@ index c7cfff9..835b884 100644
 +    return this;
    }
    /**
-@@ -23278,89 +23336,227 @@ class LocalTrack extends Track {
+@@ -23278,89 +23336,252 @@ class LocalTrack extends Track {
      });
    }
 -  restart(constraints, isUnmuting) {
@@ -502,11 +502,12 @@ index c7cfff9..835b884 100644
 +    const capture = this._mediaStreamTrack;
 +    const sender = this.sender;
 +    const controller = new AbortController();
-+    const appleMobileEnded = !!permissionAllowsRetry && isAppleMobile() && capture.readyState === 'ended';
++    const appleMobileRetry = !!permissionAllowsRetry && isAppleMobile();
 +    let running;
++    let delayedRetry;
 +    let retrySpent = false;
-+    const eligible = () => appleMobileEnded && recovery.current() &&
-+      capture.readyState === 'ended' && !!sender && sender.transport?.state !== 'closed' &&
++    const eligible = () => appleMobileRetry && recovery.current() &&
++      (capture.readyState === 'ended' || capture.muted) && !!sender && sender.transport?.state !== 'closed' &&
 +      document.visibilityState === 'visible' && permissionAllowsRetry?.() === true;
 +    const run = (owner) => {
 +      running ??= Promise.resolve().then(() => {
@@ -523,17 +524,38 @@ index c7cfff9..835b884 100644
 +          return;
 +        retrySpent = true;
 +        const deadline = performance.now() + 2500;
-+        const timer = setTimeout(() => {
-+          if (running || !eligible() || performance.now() >= deadline)
-+            return;
-+          void run({
-+            ...recovery,
-+            current: eligible,
-+            candidatesAreLive: () => eligible() && recovery.candidatesAreLive(),
-+            canStartCapture: () => performance.now() < deadline,
-+          });
-+        }, 1000);
-+        controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
++        delayedRetry = new Promise((resolve) => {
++          const onAbort = () => {
++            clearTimeout(timer);
++            const active = running;
++            if (active && this.captureIsCurrent(revision)) {
++              void active.then(resolve, resolve);
++              return;
++            }
++            resolve();
++          };
++          const timer = setTimeout(() => {
++            controller.signal.removeEventListener('abort', onAbort);
++            const active = running;
++            if (active) {
++              void active.then(resolve, resolve);
++              return;
++            }
++            if (!eligible() || performance.now() >= deadline) {
++              resolve();
++              return;
++            }
++            void run({
++              ...recovery,
++              current: eligible,
++              candidatesAreLive: () => eligible() && recovery.candidatesAreLive(),
++              canStartCapture: () => performance.now() < deadline,
++            }).then(resolve, resolve);
++          }, 1000);
++          controller.signal.addEventListener('abort', onAbort, { once: true });
++        }).finally(() => {
++          delayedRetry = undefined;
++        });
 +      }).finally(() => {
 +        this.log.debug('capture recovery finished', {
 +          captureGeneration: revision, currentGeneration: this.captureRevision,
@@ -547,7 +569,7 @@ index c7cfff9..835b884 100644
 +      return running;
 +    };
 +    const recovery = {
-+      appleMobileEnded,
++      appleMobileRetry,
 +      controller,
 +      signal: controller.signal,
 +      candidates: new Set(),
@@ -555,16 +577,19 @@ index c7cfff9..835b884 100644
 +        sender === this.sender && !this.isMuted && !this.isStopped && !this.isUserProvided && isPublished(),
 +      candidatesAreLive: () => recovery.current() &&
 +        Array.from(recovery.candidates).every(candidate => candidate.readyState === 'live' && !candidate.muted),
-+      retry: () => {
-+        if (recovery.current())
-+          return run(recovery);
++      retry: async () => {
++        if (recovery.current()) {
++          await run(recovery);
++          if (delayedRetry)
++            await delayedRetry;
++          return;
++        }
 +        if (this.pendingRecovery === recovery)
 +          this.cancelCaptureRecovery();
-+        return Promise.resolve();
 +      },
 +    };
 +    this.pendingRecovery = recovery;
-+    if (isMobile() || appleMobileEnded)
++    if (isMobile() || appleMobileRetry)
 +      this.addAppVisibilityListener();
 +    return this.retryCapture(recovery, signal);
 +  }
@@ -615,7 +640,7 @@ index c7cfff9..835b884 100644
 +    this.setCaptureMediaEnabled(this.captureAllowed && !muted);
      this.emit(muted ? TrackEvent.Muted : TrackEvent.Unmuted, this);
    }
-@@ -23368,23 +23564,26 @@ class LocalTrack extends Track {
+@@ -23368,23 +23589,26 @@ class LocalTrack extends Track {
      return this._mediaStreamTrack.readyState !== 'live' || this._mediaStreamTrack.muted || !this._mediaStreamTrack.enabled || this.reacquireTrack;
    }
 -  handleAppVisibilityChanged() {
@@ -636,7 +661,7 @@ index c7cfff9..835b884 100644
 -    });
 +  async handleAppVisibilityChanged() {
 +    await super.handleAppVisibilityChanged();
-+    if (!isMobile() && !isAppleMobile() && !this.pendingRecovery?.appleMobileEnded)
++    if (!isMobile() && !isAppleMobile() && !this.pendingRecovery?.appleMobileRetry)
 +      return;
 +    this.log.debug(`visibility changed, is in Background: ${this.isInBackground}`, this.logContext);
 +    if (this.isInBackground || this.isStopped || this.isMuted || this.isUserProvided ||
@@ -659,7 +684,7 @@ index c7cfff9..835b884 100644
 +    this.debouncedTrackMuteHandler.cancel('stop');
      this.manuallyStopped = true;
      super.stop();
-@@ -23394,8 +23593,6 @@ class LocalTrack extends Track {
+@@ -23394,8 +23618,6 @@ class LocalTrack extends Track {
      // `stop` is synchronous, so we can't await the teardown of the processor here.
      // make sure a failing teardown doesn't surface as an unhandled rejection.
 -    (_a = this.processor) === null || _a === void 0 ? void 0 : _a.destroy().catch(error => {
@@ -670,7 +695,7 @@ index c7cfff9..835b884 100644
 +      this.log.error('failed to destroy processor', { ...this.logContext, error });
      });
      this.processor = undefined;
-@@ -23407,51 +23604,85 @@ class LocalTrack extends Track {
+@@ -23407,51 +23629,85 @@ class LocalTrack extends Track {
     * this API is unsupported on Safari < 12 due to a bug
     **/
 -  pauseUpstream() {
@@ -797,14 +822,14 @@ index c7cfff9..835b884 100644
 +        await sender.replaceTrack(track);
        }
      });
-@@ -23541,5 +23772,5 @@ class LocalTrack extends Track {
+@@ -23541,5 +23797,5 @@ class LocalTrack extends Track {
                }
              }
 -            yield (_a = _this3.sender) === null || _a === void 0 ? void 0 : _a.replaceTrack(_this3.processor.processedTrack);
 +            yield _this3.bindProcessorTrack(_this3.sender, _this3.processor.processedTrack);
            }
            _this3.emit(TrackEvent.TrackProcessorUpdate, _this3.processor);
-@@ -23651,4 +23882,91 @@ class LocalTrack extends Track {
+@@ -23651,4 +23907,91 @@ class LocalTrack extends Track {
      return (_a = this.localTrackRecorder) === null || _a === void 0 ? void 0 : _a.mimeType;
    }
 +  setCaptureAllowed(allowed) {
@@ -896,7 +921,7 @@ index c7cfff9..835b884 100644
 +  }
  }class LocalAudioTrack extends LocalTrack {
    /**
-@@ -23704,53 +24022,36 @@ class LocalTrack extends Track {
+@@ -23704,53 +24047,36 @@ class LocalTrack extends Track {
      this.checkForSilence();
    }
 -  mute() {
@@ -979,7 +1004,7 @@ index c7cfff9..835b884 100644
 +    }
    }
    restartTrack(options) {
-@@ -23780,15 +24081,9 @@ class LocalTrack extends Track {
+@@ -23780,15 +24106,9 @@ class LocalTrack extends Track {
      });
    }
 -  restart(constraints, isUnmuting) {
@@ -999,35 +1024,35 @@ index c7cfff9..835b884 100644
 +    return track;
    }
    /* @internal */
-@@ -23858,5 +24153,5 @@ class LocalTrack extends Track {
+@@ -23858,5 +24178,5 @@ class LocalTrack extends Track {
          this.processor = processor;
          if (this.processor.processedTrack) {
 -          yield (_a = this.sender) === null || _a === void 0 ? void 0 : _a.replaceTrack(this.processor.processedTrack);
 +          yield this.bindProcessorTrack(this.sender, this.processor.processedTrack);
            this.observeProcessedTrack(this.processor.processedTrack);
          }
-@@ -23926,5 +24221,5 @@ class LocalTrack extends Track {
+@@ -23926,5 +24246,5 @@ class LocalTrack extends Track {
          });
          if (this.processor.processedTrack) {
 -          yield (_a = this.sender) === null || _a === void 0 ? void 0 : _a.replaceTrack(this.processor.processedTrack);
 +          yield this.bindProcessorTrack(this.sender, this.processor.processedTrack);
            this.observeProcessedTrack(this.processor.processedTrack);
          }
-@@ -24149,5 +24444,5 @@ function computeStartTargetBitrate(codec, options, encodings) {
+@@ -24149,5 +24469,5 @@ function computeStartTargetBitrate(codec, options, encodings) {
    }, 0);
  }
 -function computeTrackBackupEncodings(track, videoCodec, opts) {
 +function computeTrackBackupEncodings(track, videoCodec, opts, dimensions) {
    var _a, _b, _c, _d;
    // backupCodec should not be true anymore, default codec is set in LocalParticipant.publish
-@@ -24165,5 +24460,5 @@ function computeTrackBackupEncodings(track, videoCodec, opts) {
+@@ -24165,5 +24485,5 @@ function computeTrackBackupEncodings(track, videoCodec, opts) {
    // use backup encoding setting as videoEncoding for backup codec publishing
    opts.videoEncoding = opts.backupCodec.encoding;
 -  const settings = track.mediaStreamTrack.getSettings();
 +  const settings = dimensions ?? track.mediaStreamTrack.getSettings();
    const width = (_a = settings.width) !== null && _a !== void 0 ? _a : (_b = track.dimensions) === null || _b === void 0 ? void 0 : _b.width;
    const height = (_c = settings.height) !== null && _c !== void 0 ? _c : (_d = track.dimensions) === null || _d === void 0 ? void 0 : _d.height;
-@@ -24349,5 +24644,9 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24349,5 +24669,9 @@ class LocalVideoTrack extends LocalTrack {
    }
    set sender(sender) {
 -    this._sender = sender;
@@ -1038,13 +1063,13 @@ index c7cfff9..835b884 100644
 +    super.sender = sender;
      if (this.degradationPreference) {
        this.setDegradationPreference(this.degradationPreference);
-@@ -24365,4 +24664,5 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24365,4 +24689,5 @@ class LocalVideoTrack extends LocalTrack {
      super(mediaTrack, Track.Kind.Video, constraints, userProvidedTrack, loggerOptions);
      /* @internal */
 +    this.senderRevision = 0;
      this.simulcastCodecs = new Map();
      this.degradationPreference = 'balanced';
-@@ -24437,119 +24737,62 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24437,119 +24762,62 @@ class LocalVideoTrack extends LocalTrack {
      super.stop();
    }
 -  pauseUpstream() {
@@ -1210,7 +1235,7 @@ index c7cfff9..835b884 100644
 +
    getSenderStats() {
      return __awaiter(this, void 0, void 0, function* () {
-@@ -24621,48 +24864,18 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24621,48 +24889,18 @@ class LocalVideoTrack extends LocalTrack {
      this.setPublishingLayers(this.isSvcPublish(this.codec), qualities);
    }
 -  restartTrack(options) {
@@ -1272,14 +1297,14 @@ index c7cfff9..835b884 100644
 +    await this.onSenderTrackSwapped();
    }
    onSenderTrackSwapped() {
-@@ -24685,4 +24898,6 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24685,4 +24923,6 @@ class LocalVideoTrack extends LocalTrack {
        const unlock = yield this.senderLock.lock();
        try {
 +        const capture = this._mediaStreamTrack;
 +        const output = this.mediaStreamTrack;
          let dims;
          try {
-@@ -24694,12 +24909,19 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24694,12 +24934,19 @@ class LocalVideoTrack extends LocalTrack {
            return;
          }
 -        if (this.lastEncodedDimensions && this.lastEncodedDimensions.width === dims.width && this.lastEncodedDimensions.height === dims.height) {
@@ -1303,7 +1328,7 @@ index c7cfff9..835b884 100644
 +        }
          for (const _ref of this.simulcastCodecs) {
            var _ref2 = _slicedToArray(_ref, 2);
-@@ -24713,10 +24935,19 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24713,10 +24960,19 @@ class LocalVideoTrack extends LocalTrack {
            }
            const backupOpts = Object.assign({}, this.publishOptions);
 -          const backupEncodings = computeTrackBackupEncodings(this, codec, backupOpts);
@@ -1326,14 +1351,14 @@ index c7cfff9..835b884 100644
 +          this.lastEncodedDimensions = dims;
          }
        } catch (e) {
-@@ -24733,5 +24964,5 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24733,5 +24989,5 @@ class LocalVideoTrack extends LocalTrack {
        const params = sender.getParameters();
        if (!params.encodings || params.encodings.length !== encodings.length) {
 -        return;
 +        return false;
        }
        params.encodings.forEach((existing, idx) => {
-@@ -24760,5 +24991,11 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24760,5 +25016,11 @@ class LocalVideoTrack extends LocalTrack {
          encodings: params.encodings
        }));
 -      yield sender.setParameters(params);
@@ -1346,21 +1371,21 @@ index c7cfff9..835b884 100644
 +        }
      });
    }
-@@ -24789,5 +25026,5 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24789,5 +25051,5 @@ class LocalVideoTrack extends LocalTrack {
                _f = false;
                const sc = _c;
 -              yield (_e = sc.sender) === null || _e === void 0 ? void 0 : _e.replaceTrack(_this.processor.processedTrack);
 +              yield _this.bindProcessorTrack(sc.sender, _this.processor.processedTrack);
              }
            } catch (e_4_1) {
-@@ -24863,4 +25100,6 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24863,4 +25125,6 @@ class LocalVideoTrack extends LocalTrack {
          return;
        }
 +      this.senderRevision++;
 +      this.lastEncodedDimensions = undefined;
        simulcastCodecInfo.sender = sender;
        // the backup codec publishes over its own sender, so it needs the same degradation
-@@ -24923,7 +25162,7 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24923,7 +25187,7 @@ class LocalVideoTrack extends LocalTrack {
                  }
                }
 -            } else if (simulcastCodecInfo.encodings) {
@@ -1370,7 +1395,7 @@ index c7cfff9..835b884 100644
 +              yield setPublishingLayersForSender(() => this.simulcastCodecs.get(codec.codec), codec.qualities, this.senderLock, this.isSvcPublish(codec.codec), this.log, this.logContext);
              }
            }
-@@ -24958,8 +25197,5 @@ class LocalVideoTrack extends LocalTrack {
+@@ -24958,8 +25222,5 @@ class LocalVideoTrack extends LocalTrack {
          qualities
        }));
 -      if (!this.sender || !this.encodings) {
@@ -1380,7 +1405,7 @@ index c7cfff9..835b884 100644
 +      yield setPublishingLayersForSender(() => ({ sender: this.sender, encodings: this.encodings }), qualities, this.senderLock, isSvc, this.log, this.logContext);
      });
    }
-@@ -25016,14 +25252,18 @@ class LocalVideoTrack extends LocalTrack {
+@@ -25016,14 +25277,18 @@ class LocalVideoTrack extends LocalTrack {
      });
    }
 +  setCaptureMediaEnabled(enabled) {
@@ -1405,7 +1430,7 @@ index c7cfff9..835b884 100644
 +      log.debug('setPublishingLayersForSender', { ...logContext, sender, qualities, senderEncodings });
        const params = sender.getParameters();
        const encodings = params.encodings;
-@@ -26077,20 +26317,28 @@ class RTCEngine extends eventsExports.EventEmitter {
+@@ -26077,20 +26342,28 @@ class RTCEngine extends eventsExports.EventEmitter {
      });
    }
 -  createSimulcastSender(track, simulcastTrack, opts, encodings) {
@@ -1450,7 +1475,7 @@ index c7cfff9..835b884 100644
 +    return sender;
    }
    get frameMetadataWorker() {
-@@ -26164,21 +26412,20 @@ class RTCEngine extends eventsExports.EventEmitter {
+@@ -26164,21 +26437,20 @@ class RTCEngine extends eventsExports.EventEmitter {
      });
    }
 -  createSimulcastTransceiverSender(track, simulcastTrack, opts, encodings) {
@@ -1487,14 +1512,14 @@ index c7cfff9..835b884 100644
 +      await track.setSimulcastTrackSender(opts.videoCodec, transceiver.sender);
        return transceiver.sender;
      });
-@@ -31734,5 +31981,5 @@ class RpcServerManager extends eventsExports.EventEmitter {
+@@ -31734,5 +32006,5 @@ class RpcServerManager extends eventsExports.EventEmitter {
   * @param options
   */
 -function createLocalTracks(options, loggerOptions) {
 +function createLocalTracks(options, loggerOptions, captureSignals) {
    return __awaiter(this, void 0, void 0, function* () {
      options !== null && options !== void 0 ? options : options = {};
-@@ -31795,17 +32042,28 @@ function createLocalTracks(options, loggerOptions) {
+@@ -31795,17 +32067,28 @@ function createLocalTracks(options, loggerOptions) {
      // Keep a reference to the promise on DeviceManager and await it in getLocalDevices()
      // works around iOS Safari Bug https://bugs.webkit.org/show_bug.cgi?id=179363
 +    if (captureSignals?.audio?.aborted) constraints.audio = false;
@@ -1526,7 +1551,7 @@ index c7cfff9..835b884 100644
 +        }
          let trackConstraints;
          const conOrBool = isAudio ? constraints.audio : constraints.video;
-@@ -31830,12 +32088,31 @@ function createLocalTracks(options, loggerOptions) {
+@@ -31830,12 +32113,31 @@ function createLocalTracks(options, loggerOptions) {
          }
          track.mediaStream = stream;
 -        if (isAudioTrack(track) && audioProcessor) {
@@ -1563,14 +1588,14 @@ index c7cfff9..835b884 100644
 +      for (const track of created) track.stop();
        if (!attemptExactMatch) {
          throw e;
-@@ -31844,5 +32121,5 @@ function createLocalTracks(options, loggerOptions) {
+@@ -31844,5 +32146,5 @@ function createLocalTracks(options, loggerOptions) {
          audio: retryAudioOptions,
          video: retryVideoOptions
 -      }), loggerOptions);
 +      }), loggerOptions, captureSignals);
      }
    });
-@@ -32201,4 +32478,7 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32201,4 +32503,7 @@ class Participant extends eventsExports.EventEmitter {
        loggerContextCb: () => this.engine.logContext
      });
 +    this.captureAllowed = true;
@@ -1578,14 +1603,14 @@ index c7cfff9..835b884 100644
 +    this.captureStarts = new Map();
      this.pendingPublishing = new Set();
      this.pendingPublishPromises = new Map();
-@@ -32220,4 +32500,6 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32220,4 +32525,6 @@ class Participant extends eventsExports.EventEmitter {
      };
      this.handleClosing = () => {
 +      this.retiredCaptureEngine = this.engine;
 +      this.updateCaptureAdmission();
        var _a, _b, _c, _d, _e, _f;
        if (this.reconnectFuture) {
-@@ -32378,50 +32660,20 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32378,50 +32685,20 @@ class Participant extends eventsExports.EventEmitter {
        this.unpublishTrack(track.track);
      };
 -    this.handleTrackEnded = track => __awaiter(this, void 0, void 0, function* () {
@@ -1652,7 +1677,7 @@ index c7cfff9..835b884 100644
 +  };
      this.audioTrackPublications = new Map();
      this.videoTrackPublications = new Map();
-@@ -32463,4 +32715,8 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32463,4 +32740,8 @@ class Participant extends eventsExports.EventEmitter {
    setupEngine(engine) {
      var _a;
 +    if (this.engine !== engine) {
@@ -1661,7 +1686,7 @@ index c7cfff9..835b884 100644
 +    }
      this.engine = engine;
      this.engine.on(EngineEvent.RemoteMute, (trackSid, muted) => {
-@@ -32478,5 +32734,7 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32478,5 +32759,7 @@ class Participant extends eventsExports.EventEmitter {
        this.signalConnectedFuture = undefined;
      }
 -    this.engine.on(EngineEvent.Connected, this.handleReconnected).on(EngineEvent.SignalConnected, this.handleSignalConnected).on(EngineEvent.SignalRestarted, this.handleReconnected).on(EngineEvent.SignalResumed, this.handleReconnected).on(EngineEvent.Restarting, this.handleReconnecting).on(EngineEvent.Resuming, this.handleReconnecting).on(EngineEvent.LocalTrackUnpublished, this.handleLocalTrackUnpublished).on(EngineEvent.SubscribedQualityUpdate, this.handleSubscribedQualityUpdate).on(EngineEvent.Closing, this.handleClosing).on(EngineEvent.SignalRequestResponse, this.handleSignalRequestResponse);
@@ -1670,26 +1695,26 @@ index c7cfff9..835b884 100644
 +    }).on(EngineEvent.SignalRequestResponse, this.handleSignalRequestResponse);
    }
    /**
-@@ -32610,5 +32868,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32610,5 +32893,5 @@ class Participant extends eventsExports.EventEmitter {
      });
    }
 -  setTrackEnabled(source, enabled, options, publishOptions) {
 +  applyTrackEnabled(source, enabled, options, publishOptions, signal) {
      return __awaiter(this, void 0, void 0, function* () {
        var _a, _b;
-@@ -32620,4 +32878,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32620,4 +32903,5 @@ class Participant extends eventsExports.EventEmitter {
          yield this.republishPromise;
        }
 +      if (signal?.aborted) throw new DOMException('Capture was revoked', 'AbortError');
        let track = this.getTrackPublication(source);
        if (enabled) {
-@@ -32633,4 +32892,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32633,4 +32917,5 @@ class Participant extends eventsExports.EventEmitter {
                });
              }
 +            if (signal?.aborted) throw new DOMException('Capture was revoked', 'AbortError');
              yield pendingTrack === null || pendingTrack === void 0 ? void 0 : pendingTrack.unmute();
              return pendingTrack;
-@@ -32725,23 +32985,31 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32725,23 +33010,31 @@ class Participant extends eventsExports.EventEmitter {
     * displaying a single Permission Dialog box to the end user.
     */
 -  enableCameraAndMicrophone() {
@@ -1740,13 +1765,13 @@ index c7cfff9..835b884 100644
 +    ]);
    }
    /**
-@@ -32753,4 +33021,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32753,4 +33046,5 @@ class Participant extends eventsExports.EventEmitter {
      return __awaiter(this, void 0, void 0, function* () {
        var _a, _b;
 +      if (!this.canCapture) throw new DOMException('Capture is interrupted', 'AbortError');
        options !== null && options !== void 0 ? options : options = {};
        const mergedOptionsWithProcessors = mergeDefaultOptions(options, (_a = this.roomOptions) === null || _a === void 0 ? void 0 : _a.audioCaptureDefaults, (_b = this.roomOptions) === null || _b === void 0 ? void 0 : _b.videoCaptureDefaults);
-@@ -32759,4 +33028,7 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32759,4 +33053,7 @@ class Participant extends eventsExports.EventEmitter {
            loggerName: this.roomOptions.loggerName,
            loggerContextCb: () => this.logContext
 +        }, {
@@ -1754,28 +1779,28 @@ index c7cfff9..835b884 100644
 +          video: options.video ? this.captureSignal(Track.Source.Camera) : undefined
          });
          const localTracks = yield Promise.all(tracks.map(track => __awaiter(this, void 0, void 0, function* () {
-@@ -32765,5 +33037,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32765,5 +33062,5 @@ class Participant extends eventsExports.EventEmitter {
              yield track.setAudioContext(this.audioContext);
              track.source = Track.Source.Microphone;
 -            this.emit(ParticipantEvent.AudioStreamAcquired);
 +            if (!track.isStopped) this.emit(ParticipantEvent.AudioStreamAcquired);
            }
            if (isVideoTrack(track)) {
-@@ -32773,5 +33045,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -32773,5 +33070,5 @@ class Participant extends eventsExports.EventEmitter {
            return track;
          })));
 -        return localTracks;
 +        return localTracks.filter(track => !track.isStopped);
        } catch (err) {
          if (err instanceof Error) {
-@@ -33047,4 +33319,6 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33047,4 +33344,6 @@ class Participant extends eventsExports.EventEmitter {
      return __awaiter(this, void 0, void 0, function* () {
        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l;
 +      const captureEngine = this.engine;
 +      if (this.isCaptureSource(track.source) && !track.isUserProvided) track.assertCaptureCurrent();
        if (!this.hasPermissionsToPublish(track)) {
          throw new PublishTrackError('failed to publish track, insufficient permissions', 403);
-@@ -33216,4 +33490,8 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33216,4 +33515,8 @@ class Participant extends eventsExports.EventEmitter {
            throw new UnexpectedConnectionState('pcManager is not ready');
          }
 +        if (this.isCaptureSource(track.source) && !track.isUserProvided) {
@@ -1784,7 +1809,7 @@ index c7cfff9..835b884 100644
 +        }
          track.sender = yield this.engine.createSender(track, opts, encodings);
          if (isLocalVideoTrack(track)) {
-@@ -33312,4 +33590,15 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33312,4 +33615,15 @@ class Participant extends eventsExports.EventEmitter {
          yield negotiate();
        }
 +      if (this.isCaptureSource(track.source) && !track.isUserProvided) {
@@ -1800,7 +1825,7 @@ index c7cfff9..835b884 100644
 +      }
        const publication = new LocalTrackPublication(track.kind, ti, track, {
          loggerName: this.roomOptions.loggerName,
-@@ -33342,4 +33631,11 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33342,4 +33656,11 @@ class Participant extends eventsExports.EventEmitter {
          track.startMonitor();
        }
 +      if (this.isCaptureSource(track.source)) {
@@ -1812,19 +1837,19 @@ index c7cfff9..835b884 100644
 +      }
        this.addTrackPublication(publication);
        // send event for publication
-@@ -33531,4 +33827,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33531,4 +33852,5 @@ class Participant extends eventsExports.EventEmitter {
        var _a, _b;
        if (isLocalTrack(track)) {
 +        track.revokeCapture('track unpublished');
          const publishPromise = this.pendingPublishPromises.get(track);
          if (publishPromise) {
-@@ -33546,4 +33843,5 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33546,4 +33868,5 @@ class Participant extends eventsExports.EventEmitter {
        }
        track = publication.track;
 +      track.captureOwner = undefined;
        track.off(TrackEvent.Muted, this.onTrackMuted);
        track.off(TrackEvent.Unmuted, this.onTrackUnmuted);
-@@ -33934,29 +34232,15 @@ class Participant extends eventsExports.EventEmitter {
+@@ -33934,29 +34257,15 @@ class Participant extends eventsExports.EventEmitter {
     * @internal
     */
 -  restartOnDefaultAudioDevice(track) {
@@ -1865,7 +1890,7 @@ index c7cfff9..835b884 100644
 +    }
    }
    getPublicationForTrack(track) {
-@@ -34009,4 +34293,130 @@ class Participant extends eventsExports.EventEmitter {
+@@ -34009,4 +34318,130 @@ class Participant extends eventsExports.EventEmitter {
      });
    }
 +  setCaptureAllowed(allowed) {
@@ -1996,7 +2021,7 @@ index c7cfff9..835b884 100644
 +  }
  }/** An error which is thrown if a {@link DeferrableMap#getDeferred} call is aborted midway
   * through. */
-@@ -38479,3 +38889,3 @@ const serializers = {
+@@ -38479,3 +38914,3 @@ const serializers = {
    raw,
    custom
 -};export{AudioPresets,BackupCodecPolicy,BaseKeyProvider,CLIENT_PROTOCOL_DATA_STREAM_RPC,CLIENT_PROTOCOL_DATA_STREAM_V2,CLIENT_PROTOCOL_DEFAULT,CheckStatus,Checker,ConnectionCheck,ConnectionError,ConnectionErrorReason,ConnectionQuality,ConnectionState,CriticalTimers,CryptorError,CryptorErrorReason,CryptorEvent,DataPacket_Kind,DataStreamError,DataStreamErrorReason,DataTrackPacket,DefaultReconnectPolicy,DeviceUnsupportedError,DisconnectReason,EncryptionEvent,Encryption_Type,EngineEvent,ExternalE2EEKeyProvider,FrameMetadataManager,KeyHandlerEvent,KeyProviderEvent,LivekitError,LivekitReasonedError,LocalAudioTrack,LocalDataTrack,LocalParticipant,LocalTrack,LocalTrackPublication,LocalTrackRecorder,LocalVideoTrack,LogLevel,LoggerNames,MediaDeviceFailure,_ as Mutex,NegotiationError,PacketTrailerManager,Participant,ParticipantEvent,ParticipantInfo_Kind as ParticipantKind,PublishDataError,PublishTrackError,RemoteAudioTrack,RemoteDataTrack,RemoteParticipant,RemoteTrack,RemoteTrackPublication,RemoteVideoTrack,Room,RoomEvent,RpcError,ScreenSharePresets,SignalReconnectError,SignalRequestError,SimulatedError,SubscriptionError,TokenSource,TokenSourceConfigurable,TokenSourceFixed,Track,TrackEvent,TrackInvalidError,TrackPublication,TrackType,UnexpectedConnectionState,UnsupportedServer,VideoPreset,VideoPresets,VideoPresets43,VideoQuality,areTokenSourceFetchOptionsEqual,asEncryptablePacket,attachToElement,attributeTypings as attributes,audioCodecs,canFailOverToAnotherRegion,clientProtocol,compareVersions,createAudioAnalyser,createE2EEKey,createKeyMaterialFromBuffer,createKeyMaterialFromString,createLocalAudioTrack,createLocalScreenTracks,createLocalTracks,createLocalVideoTrack,decodeTokenPayload,deriveKeys,detachTrack,facingModeFromDeviceLabel,facingModeFromLocalTrack,getBrowser,getEmptyAudioStreamTrack,getEmptyVideoStreamTrack,getLogger,importKey,isAudioCodec,isAudioTrack,isBackupCodec,isBackupVideoCodec,isBrowserSupported,isE2EESupported,isInsertableStreamSupported,isLocalParticipant,isLocalTrack,isRemoteParticipant,isRemoteTrack,isSVCCodec,isScriptTransformSupported,isSerializer,isVideoCodec,isVideoFrame,isVideoTrack,needsRbspUnescaping,parseRbsp,protocolVersion,ratchet,releaseEmptyAudioStreamTrack,serializers,setLogExtension,setLogLevel,supportsAV1,supportsAdaptiveStream,supportsAudioOutputSelection,supportsDynacast,supportsH265,supportsVP9,version,videoCodecs,writeRbsp};//# sourceMappingURL=livekit-client.esm.mjs.map
@@ -2623,7 +2648,7 @@ index 3042f8d..448c9d6 100644
 @@ -56,4 +67,15 @@ export default abstract class LocalTrack<
    protected reacquireTrack: boolean;
 
-+  private pendingRecovery?: CaptureRecovery & { controller: AbortController; appleMobileEnded: boolean };
++  private pendingRecovery?: CaptureRecovery & { controller: AbortController; appleMobileRetry: boolean };
 +
 +  private captureAllowed = true;
 +  protected captureRevision = 0;
@@ -2871,7 +2896,7 @@ index 3042f8d..448c9d6 100644
 +      this.outputBeforeRestart = undefined;
        // in the finally because a throw can also leave the new track adopted, and so still live
        if (this.manuallyStopped) {
-@@ -455,16 +523,230 @@ export default abstract class LocalTrack<
+@@ -455,16 +523,256 @@ export default abstract class LocalTrack<
    }
 
 +  /** @internal */
@@ -2972,11 +2997,12 @@ index 3042f8d..448c9d6 100644
 +    const capture = this._mediaStreamTrack;
 +    const sender = this.sender;
 +    const controller = new AbortController();
-+    const appleMobileEnded = !!permissionAllowsRetry && isAppleMobile() && capture.readyState === 'ended';
++    const appleMobileRetry = !!permissionAllowsRetry && isAppleMobile();
 +    let running: Promise<void> | undefined;
++    let delayedRetry: Promise<void> | undefined;
 +    let retrySpent = false;
-+    const eligible = (): boolean => appleMobileEnded && recovery.current() &&
-+      capture.readyState === 'ended' && !!sender && sender.transport?.state !== 'closed' &&
++    const eligible = (): boolean => appleMobileRetry && recovery.current() &&
++      (capture.readyState === 'ended' || capture.muted) && !!sender && sender.transport?.state !== 'closed' &&
 +      document.visibilityState === 'visible' && permissionAllowsRetry?.() === true;
 +
 +    const run = (owner: CaptureRecovery): Promise<void> => {
@@ -2991,16 +3017,38 @@ index 3042f8d..448c9d6 100644
 +            typeof error !== 'object' || !error || !('name' in error) || error.name !== 'NotReadableError') return;
 +        retrySpent = true;
 +        const deadline = performance.now() + 2500;
-+        const timer = setTimeout(() => {
-+          if (running || !eligible() || performance.now() >= deadline) return;
-+          void run({
-+            ...recovery,
-+            current: eligible,
-+            candidatesAreLive: () => eligible() && recovery.candidatesAreLive(),
-+            canStartCapture: () => performance.now() < deadline,
-+          });
-+        }, 1000);
-+        controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
++        delayedRetry = new Promise<void>(resolve => {
++          const onAbort = () => {
++            clearTimeout(timer);
++            const active = running;
++            if (active && this.captureIsCurrent(revision)) {
++              void active.then(resolve, resolve);
++              return;
++            }
++            resolve();
++          };
++          const timer = setTimeout(() => {
++            controller.signal.removeEventListener('abort', onAbort);
++            const active = running;
++            if (active) {
++              void active.then(resolve, resolve);
++              return;
++            }
++            if (!eligible() || performance.now() >= deadline) {
++              resolve();
++              return;
++            }
++            void run({
++              ...recovery,
++              current: eligible,
++              candidatesAreLive: () => eligible() && recovery.candidatesAreLive(),
++              canStartCapture: () => performance.now() < deadline,
++            }).then(resolve, resolve);
++          }, 1000);
++          controller.signal.addEventListener('abort', onAbort, { once: true });
++        }).finally(() => {
++          delayedRetry = undefined;
++        });
 +      }).finally(() => {
 +        this.log.debug('capture recovery finished', {
 +          captureGeneration: revision, currentGeneration: this.captureRevision,
@@ -3013,7 +3061,7 @@ index 3042f8d..448c9d6 100644
 +      return running;
 +    };
 +    const recovery = {
-+      appleMobileEnded,
++      appleMobileRetry,
 +      controller,
 +      signal: controller.signal,
 +      candidates: new Set<MediaStreamTrack>(),
@@ -3021,14 +3069,17 @@ index 3042f8d..448c9d6 100644
 +        sender === this.sender && !this.isMuted && !this.isStopped && !this.isUserProvided && isPublished(),
 +      candidatesAreLive: (): boolean => recovery.current() &&
 +        Array.from(recovery.candidates).every(candidate => candidate.readyState === 'live' && !candidate.muted),
-+      retry: (): Promise<void> => {
-+        if (recovery.current()) return run(recovery);
++      retry: async (): Promise<void> => {
++        if (recovery.current()) {
++          await run(recovery);
++          if (delayedRetry) await delayedRetry;
++          return;
++        }
 +        if (this.pendingRecovery === recovery) this.cancelCaptureRecovery();
-+        return Promise.resolve();
 +      },
 +    };
 +    this.pendingRecovery = recovery;
-+    if (isMobile() || appleMobileEnded) this.addAppVisibilityListener();
++    if (isMobile() || appleMobileRetry) this.addAppVisibilityListener();
 +    return this.retryCapture(recovery, signal);
 +  }
 +
@@ -3104,11 +3155,11 @@ index 3042f8d..448c9d6 100644
 +
    protected get needsReAcquisition(): boolean {
      return (
-@@ -478,29 +760,47 @@ export default abstract class LocalTrack<
+@@ -478,29 +786,47 @@ export default abstract class LocalTrack<
    protected async handleAppVisibilityChanged() {
      await super.handleAppVisibilityChanged();
 -    if (!isMobile()) return;
-+    if (!isMobile() && !isAppleMobile() && !this.pendingRecovery?.appleMobileEnded) return;
++    if (!isMobile() && !isAppleMobile() && !this.pendingRecovery?.appleMobileRetry) return;
      this.log.debug(`visibility changed, is in Background: ${this.isInBackground}`, this.logContext);
 
 -    if (!this.isInBackground && this.needsReAcquisition && !this.isUserProvided && !this.isMuted) {
@@ -3161,7 +3212,7 @@ index 3042f8d..448c9d6 100644
 +    this.logCaptureEvent('ended');
      if (this.isInBackground) {
        this.reacquireTrack = true;
-@@ -512,4 +812,7 @@ export default abstract class LocalTrack<
+@@ -512,4 +838,7 @@ export default abstract class LocalTrack<
 
    stop() {
 +    this.startingCapture?.removeEventListener('abort', this.discardStartingCapture);
@@ -3169,7 +3220,7 @@ index 3042f8d..448c9d6 100644
 +    this.debouncedTrackMuteHandler.cancel('stop');
      this.manuallyStopped = true;
      super.stop();
-@@ -533,46 +836,68 @@ export default abstract class LocalTrack<
+@@ -533,46 +862,68 @@ export default abstract class LocalTrack<
     **/
    async pauseUpstream() {
 -    const unlock = await this.pauseUpstreamLock.lock();
@@ -3270,7 +3321,7 @@ index 3042f8d..448c9d6 100644
 +      return await operation();
      } finally {
        unlock();
-@@ -580,4 +905,14 @@ export default abstract class LocalTrack<
+@@ -580,4 +931,14 @@ export default abstract class LocalTrack<
    }
 
 +  protected async updateBackupTracks(_sending: boolean, _replacement?: MediaStreamTrack, _recovery?: Pick<CaptureRecovery, 'candidates' | 'candidatesAreLive'>): Promise<void> {}
@@ -3285,7 +3336,7 @@ index 3042f8d..448c9d6 100644
 +
    /**
     * Gets the RTCStatsReport for the LocalTrack's underlying RTCRtpSender
-@@ -660,5 +995,5 @@ export default abstract class LocalTrack<
+@@ -660,5 +1021,5 @@ export default abstract class LocalTrack<
            }
          }
 -        await this.sender?.replaceTrack(this.processor.processedTrack);

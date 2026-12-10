@@ -1488,6 +1488,108 @@ it.each(["audio", "video"])(
   },
 );
 
+it.each(["iPhone", "iPad"])(
+  "awaits the bounded Apple-mobile NotReadableError retry when browser-muted capture restarts on %s",
+  async (platform) => {
+    vi.useFakeTimers();
+    navigator.userAgent =
+      platform === "iPad"
+        ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15"
+        : "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/23A";
+    navigator.maxTouchPoints = 5;
+    const f = await publishThroughRoom("audio");
+    await browserMute(f);
+    expect(f.raw.readyState).toBe("live");
+    expect(f.raw.muted).toBe(true);
+
+    const healthy = new Capture("audio");
+    acquire
+      .mockRejectedValueOnce(new DOMException("busy", "NotReadableError"))
+      .mockRejectedValueOnce(new DOMException("busy", "NotReadableError"))
+      .mockResolvedValueOnce(new Stream([healthy]));
+
+    let settled = false;
+    const controller = new AbortController();
+    const repair = f.participant
+      .recoverCapture(Track.Source.Microphone, controller.signal)
+      .finally(() => {
+        settled = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
+    expect(acquire).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await repair;
+    expect(settled).toBe(true);
+    expect(acquire).toHaveBeenCalledTimes(3);
+    expect(f.primary.track).toBe(healthy);
+    expect(f.track.mediaStreamTrack).toBe(healthy);
+    expect(f.track.needsCaptureRepair).toBe(false);
+  },
+);
+
+it("reports TrackInvalidError only after the bounded Apple-mobile NotReadableError retry also fails", async () => {
+  vi.useFakeTimers();
+  navigator.userAgent =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/23A";
+  navigator.maxTouchPoints = 5;
+  const f = await publishThroughRoom("audio");
+  await browserMute(f);
+
+  acquire.mockRejectedValue(new DOMException("still busy", "NotReadableError"));
+
+  let outcome;
+  const controller = new AbortController();
+  const repair = f.participant
+    .recoverCapture(Track.Source.Microphone, controller.signal)
+    .then(
+      () => {
+        outcome = "resolved";
+      },
+      (error) => {
+        outcome = error;
+      },
+    );
+
+  await vi.advanceTimersByTimeAsync(999);
+  expect(outcome).toBeUndefined();
+  expect(acquire).toHaveBeenCalledTimes(2);
+
+  await vi.advanceTimersByTimeAsync(1);
+  await repair;
+  expect(acquire).toHaveBeenCalledTimes(4);
+  expect(outcome).toBeInstanceOf(Error);
+  expect(outcome.message).toContain("microphone");
+});
+
+it("aborts immediately during the bounded Apple-mobile retry wait", async () => {
+  vi.useFakeTimers();
+  navigator.userAgent =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/23A";
+  navigator.maxTouchPoints = 5;
+  const f = await publishThroughRoom("audio");
+  await browserMute(f);
+
+  acquire.mockRejectedValue(new DOMException("busy", "NotReadableError"));
+
+  const controller = new AbortController();
+  const repair = f.participant.recoverCapture(
+    Track.Source.Microphone,
+    controller.signal,
+  );
+  const revoked = expectRevoked(repair);
+
+  await vi.advanceTimersByTimeAsync(300);
+  expect(acquire).toHaveBeenCalledTimes(2);
+  controller.abort();
+  await revoked;
+
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(acquire).toHaveBeenCalledTimes(2);
+});
+
 async function browserMute({ raw }) {
   raw.muted = true;
   raw.dispatchEvent(new Event("mute"));
