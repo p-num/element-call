@@ -1,0 +1,104 @@
+const CANCEL_DISABLES: Bool;
+const ACK_CHECKS_OWNER: Bool;
+type Ticket = 0..=1;
+type Phase = | Unused | Queued | Ack | Finished
+
+struct State {
+    desired_on: Bool,
+    raw_enabled: Bool,
+    capture_held: Bool,
+    caller_held: Bool,
+    original_caller_hold: Bool,
+    revoked: Bool,
+    sender_bound: Bool,
+    owner: Option<Ticket>,
+    lock: Option<Ticket>,
+    phase: Map<Ticket, Phase>,
+    canceled: Set<Ticket>,
+    issued: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        let caller = one_of({false, true});
+        State {
+            desired_on: true, raw_enabled: true, capture_held: true,
+            caller_held: caller, original_caller_hold: caller,
+            revoked: false, sender_bound: false,
+            owner: None, lock: None, phase: { t -> Unused for t: Ticket },
+            canceled: {}, issued: 0,
+        }
+    }
+
+    action start(self) -> State {
+        require self.owner == None && self.capture_held && self.issued < 2;
+        let ticket = self.issued;
+        Self { ..self, owner: Some(ticket), phase: self.phase.update(ticket, Queued), issued: self.issued + 1 }
+    }
+
+    action acquire_lock(self, ticket: Ticket) -> State {
+        require self.phase[ticket] == Queued && self.lock == None;
+        if self.owner != Some(ticket) || ticket in self.canceled {
+            Self { ..self, phase: self.phase.update(ticket, Finished) }
+        } else if self.caller_held {
+            Self { ..self, owner: None, phase: self.phase.update(ticket, Finished),
+                   raw_enabled: true, capture_held: false, revoked: false }
+        } else {
+            Self { ..self, lock: Some(ticket), phase: self.phase.update(ticket, Ack) }
+        }
+    }
+
+    action cancel(self) -> State {
+        require let Some(ticket) = self.owner;
+        Self { ..self, owner: None, canceled: self.canceled | {ticket}, revoked: true,
+               raw_enabled: if CANCEL_DISABLES { false } else { self.raw_enabled } }
+    }
+
+    action acknowledge(self, ticket: Ticket) -> State {
+        require self.lock == Some(ticket) && self.phase[ticket] == Ack;
+        let current = self.owner == Some(ticket) && !(ticket in self.canceled);
+        let next = Self { ..self, lock: None, phase: self.phase.update(ticket, Finished), sender_bound: true };
+        if current || !ACK_CHECKS_OWNER {
+            Self { ..next, owner: if current { None } else { next.owner },
+                   raw_enabled: true, capture_held: false, revoked: if current { false } else { next.revoked } }
+        } else {
+            next
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.start(), self.cancel(),
+            any ticket: Ticket { any { self.acquire_lock(ticket), self.acknowledge(ticket) } }
+        }
+    }
+
+    fn canceled_operation_stays_disabled(self) -> Bool {
+        self.revoked ==> (!self.raw_enabled && self.capture_held)
+    }
+
+    fn keeps_intent_and_caller_hold(self) -> Bool {
+        self.desired_on && self.caller_held == self.original_caller_hold
+    }
+}
+
+model guarded_healthy_sender {
+    const CANCEL_DISABLES = true;
+    const ACK_CHECKS_OWNER = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::canceled_operation_stays_disabled, State::keeps_intent_and_caller_hold];
+    deadlock = false;
+}
+
+model cancel_without_disabling_mutation {
+    ..guarded_healthy_sender;
+    const CANCEL_DISABLES = false;
+    expect = invariant(State::canceled_operation_stays_disabled);
+}
+
+model late_ack_without_owner_check_mutation {
+    ..guarded_healthy_sender;
+    const ACK_CHECKS_OWNER = false;
+    expect = invariant(State::canceled_operation_stays_disabled);
+}

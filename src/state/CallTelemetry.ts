@@ -16,7 +16,15 @@ import {
   type MatrixRTCSession,
   MatrixRTCSessionEvent,
 } from "matrix-js-sdk/lib/matrixrtc";
-import { combineLatest, fromEvent, merge, startWith } from "rxjs";
+import {
+  combineLatest,
+  distinctUntilChanged,
+  filter,
+  fromEvent,
+  map,
+  merge,
+  startWith,
+} from "rxjs";
 import {
   ErrorCode,
   type RTCParticipation,
@@ -83,6 +91,20 @@ export function observeCallTelemetry(
   session: MatrixRTCSession,
   room: Room,
 ): void {
+  for (const source of ["microphone", "camera"] as const) {
+    participation.interruption$
+      .pipe(
+        map(
+          (state) =>
+            state.kind === "unavailable" &&
+            state.sources?.includes(source) === true,
+        ),
+        distinctUntilChanged(),
+        filter(Boolean),
+        scope.bind(),
+      )
+      .subscribe(() => telemetry.captureRecoveryFailed(source));
+  }
   combineLatest([
     participation.state$,
     participation.initialMicrophonePublication$,

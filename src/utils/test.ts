@@ -543,6 +543,8 @@ export function mockRTCParticipation(
   };
   const participation: RTCParticipation = {
     slot,
+    interruption$: constant({ kind: "normal" }),
+    setCaptureIntent: vi.fn(),
     leave: vi.fn().mockResolvedValue(true),
     state$,
     initialMicrophonePublication$,

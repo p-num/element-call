@@ -7,7 +7,7 @@ Please see LICENSE in the repository root for full details.
 
 import { observeParticipantEvents } from "@livekit/components-core";
 import {
-  type LocalParticipant,
+  LocalParticipant,
   type LocalTrackPublication,
   ParticipantEvent,
 } from "livekit-client";
@@ -27,6 +27,9 @@ import {
 
 import {
   type LocalAudioMediaTrack,
+  type CallInterruption,
+  type CaptureRequest,
+  type CaptureSource,
   type InitialMicrophonePublication,
   type LocalVideoMediaTrack,
   type MediaSource,
@@ -34,7 +37,7 @@ import {
 } from "../../media-api";
 import { type EncryptionSystem } from "../../encryption";
 import { FailToStartLivekitConnection, toMatrixRTCError } from "../../errors";
-import { type Behavior } from "../../reactive/Behavior";
+import { type Behavior, constant } from "../../reactive/Behavior";
 import {
   type Epoch,
   type ObservableScope,
@@ -45,14 +48,19 @@ import { type Connection } from "./Connection";
 import { type ConnectionMap } from "./ConnectionMap";
 import {
   createLocalLivekitMemberMedia,
-  type ParticipantSource,
   participantSourcesEqual,
 } from "./LivekitMemberMedia";
+import { type ParticipantSource } from "./ParticipantSource";
 import { livekitSources } from "./LivekitMediaTrack";
 import { type DesiredMedia, Publisher } from "./Publisher";
 import { toMediaConnectionState } from "./connectionState";
 
+const captureSources = ["microphone", "camera"] as const;
+// A hung browser promise keeps its SDK lock. The deadline revokes this attempt without starting another.
+const captureRecoveryMs = 10_000;
+
 interface Props {
+  interrupted$?: Behavior<boolean>;
   scope: ObservableScope;
   connectionMap$: Behavior<Epoch<ConnectionMap>>;
   /** The transport we publish on; null until the session has found it. */
@@ -65,6 +73,8 @@ interface Props {
 }
 
 export interface LivekitLocalMedia extends LocalMediaBackend {
+  readonly interruption$: Behavior<CallInterruption>;
+  setCaptureIntent(request: CaptureRequest, enabled: boolean): void;
   readonly initialMicrophonePublication$: Behavior<InitialMicrophonePublication>;
   /** The connection the local member publishes on; the data channel sends on it. */
   connection$: Behavior<Connection | null>;
@@ -81,10 +91,20 @@ export function createLivekitLocalMedia({
   connectionMap$,
   localTransport$,
   publish: initialRequests,
+  interrupted$: interruption,
   audioOutputDeviceId$,
   encryptionSystem,
   logger: parentLogger,
 }: Props): LivekitLocalMedia {
+  if (
+    interruption !== undefined &&
+    (typeof LocalParticipant.prototype.setCaptureAllowed !== "function" ||
+      typeof LocalParticipant.prototype.recoverCapture !== "function")
+  )
+    throw new Error(
+      "This LiveKit runtime does not support call interruption; omit interrupted$ or use the capture-control runtime",
+    );
+  const interrupted$ = interruption ?? constant(false);
   const logger = parentLogger.getChild("[LocalMedia]");
 
   const connection$ = scope.behavior(
@@ -121,6 +141,7 @@ export function createLivekitLocalMedia({
         : { kind: "notRequested" },
     );
   let active = true;
+  let ownerConnection: Connection | null = null;
   scope.onEnd(() => {
     active = false;
   });
@@ -143,6 +164,7 @@ export function createLivekitLocalMedia({
           publishError$.next(status.error);
       },
     );
+    ownerConnection = connection;
     publisher$.next(publisher);
     return Promise.resolve(async (): Promise<void> => {
       publisher$.next(null);
@@ -150,26 +172,247 @@ export function createLivekitLocalMedia({
     });
   });
 
-  scope.reconcile(
-    scope.behavior(combineLatest([publisher$, publishing$])),
-    async ([publisher, publish]) => {
-      if (publisher === null) return;
-      try {
-        if (publish) {
-          publisher.start();
-          await publisher.startPublishing();
-        } else if (publisher.shouldPublish) await publisher.stopPublishing();
-      } catch (e) {
-        if (publishError$.value === null)
-          publishError$.next(
-            new FailToStartLivekitConnection(
-              e instanceof Error ? e.message : String(e),
-            ),
-          );
-        else logger.error("Another publish error", e);
+  const interruption$ = new BehaviorSubject<CallInterruption>({
+    kind: "normal",
+  });
+  type Repair =
+    | {
+        kind: "pending";
+        controller: AbortController;
+        publisher: Publisher;
+        result: PromiseWithResolvers<boolean>;
       }
-    },
-  );
+    | { kind: "ready" }
+    | { kind: "failed"; stopObserving?: () => void };
+  const repairs = new Map<CaptureSource, Repair>();
+  let requiresRecovery = false;
+  let publisherDeadline: ReturnType<typeof setTimeout> | undefined;
+  function cancel(source: CaptureSource): void {
+    const repair = repairs.get(source);
+    repairs.delete(source);
+    if (repair?.kind === "failed") repair.stopObserving?.();
+    if (repair?.kind === "pending") {
+      repair.controller.abort();
+      repair.publisher.logRecovery(source, "cancelled");
+      repair.result.resolve(false);
+    }
+  }
+  function cancelRepairs(): void {
+    for (const source of captureSources) cancel(source);
+  }
+  function reportOutcome(): void {
+    if (
+      !active ||
+      interrupted$.value ||
+      !publishing$.value ||
+      !publisher$.value
+    )
+      return;
+    const failed = captureSources.filter(
+      (source) => repairs.get(source)?.kind === "failed",
+    );
+    const ready = captureSources.filter(
+      (source) => repairs.get(source)?.kind === "ready",
+    );
+    const healthy = ready.length ? { ready } : {};
+    if (failed.length)
+      interruption$.next({ kind: "unavailable", sources: failed, ...healthy });
+    else if (
+      captureSources.some((source) => repairs.get(source)?.kind === "pending")
+    )
+      interruption$.next({ kind: "resuming", ...healthy });
+    else {
+      requiresRecovery = false;
+      repairs.clear();
+      interruption$.next({ kind: "normal" });
+    }
+  }
+  function clearPublisherDeadline(): void {
+    clearTimeout(publisherDeadline);
+    publisherDeadline = undefined;
+  }
+
+  function waitForPublisher(): void {
+    const wanted = captureSources.filter(
+      (source) => desired.get(source)?.enabled,
+    );
+    if (!wanted.length) {
+      clearPublisherDeadline();
+      requiresRecovery = false;
+      interruption$.next({ kind: "normal" });
+    } else if (interruption$.value.kind === "unavailable") {
+      interruption$.next({ kind: "unavailable", sources: wanted });
+    } else if (publisherDeadline === undefined) {
+      interruption$.next({ kind: "resuming" });
+      publisherDeadline = setTimeout(() => {
+        publisherDeadline = undefined;
+        const sources = captureSources.filter(
+          (source) => desired.get(source)?.enabled,
+        );
+        logger.info("Capture recovery timed out waiting for a publisher", {
+          sources,
+        });
+        interruption$.next({ kind: "unavailable", sources });
+      }, captureRecoveryMs);
+    }
+  }
+
+  function recoverWanted(publisher: Publisher): void {
+    for (const source of captureSources) {
+      const wanted = desired.get(source);
+      if (
+        !wanted?.enabled ||
+        wanted.request.source === "screenShare" ||
+        repairs.has(source)
+      )
+        continue;
+      const controller = new AbortController();
+      const operation = {
+        kind: "pending",
+        controller,
+        publisher,
+        result: Promise.withResolvers<boolean>(),
+      } as const;
+      publisher.logRecovery(source, "checking");
+      repairs.set(source, operation);
+      const finish = (
+        outcome: "ready" | "failed" | "timeout",
+        error?: unknown,
+      ): void => {
+        if (repairs.get(source) !== operation || publisher$.value !== publisher)
+          return;
+        publisher.logRecovery(source, outcome, error);
+        operation.result.resolve(outcome === "ready");
+        if (outcome === "ready") {
+          repairs.set(source, { kind: "ready" });
+        } else {
+          const failed: Extract<Repair, { kind: "failed" }> = {
+            kind: "failed",
+          };
+          repairs.set(source, failed);
+          failed.stopObserving = publisher.observeRecoveredCapture(
+            source,
+            () => {
+              if (
+                repairs.get(source) !== failed ||
+                publisher$.value !== publisher ||
+                !active ||
+                interrupted$.value ||
+                !publishing$.value ||
+                !desired.get(source)?.enabled
+              )
+                return;
+              failed.stopObserving?.();
+              publisher.logRecovery(source, "ready");
+              repairs.set(source, { kind: "ready" });
+              if (
+                source === "microphone" &&
+                initialMicrophonePublication.value.kind === "pending"
+              )
+                initialMicrophonePublication.next({ kind: "published" });
+              reportOutcome();
+            },
+          );
+        }
+        reportOutcome();
+      };
+      const deadline = setTimeout(() => {
+        controller.abort();
+        finish("timeout");
+      }, captureRecoveryMs);
+      controller.signal.addEventListener(
+        "abort",
+        () => clearTimeout(deadline),
+        { once: true },
+      );
+      void publisher
+        .recoverCapture(
+          wanted.request,
+          controller.signal,
+          source === "microphone" &&
+            initialMicrophonePublication.value.kind === "pending",
+        )
+        .then(
+          () => {
+            clearTimeout(deadline);
+            finish("ready");
+          },
+          (error: unknown) => {
+            clearTimeout(deadline);
+            if (!controller.signal.aborted) {
+              finish("failed", error);
+            }
+          },
+        );
+    }
+    reportOutcome();
+  }
+
+  function publishFailure(error: unknown): void {
+    if (!active) return;
+    if (publishError$.value === null)
+      publishError$.next(
+        new FailToStartLivekitConnection(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+    else logger.error("Another publish error", error);
+  }
+  connection$.pipe(scope.bind()).subscribe((connection) => {
+    if (ownerConnection && ownerConnection !== connection && publisher$.value) {
+      publisher$.value.setCaptureAllowed(false);
+      publisher$.next(null);
+    }
+  });
+  combineLatest([publisher$, publishing$, interrupted$])
+    .pipe(scope.bind())
+    .subscribe(([publisher, publish, held]) => {
+      // Membership is the sole publishing writer. Read the native fact too, as RxJS may still be delivering it.
+      const allowed = publish && !held;
+      publisher?.setCaptureAllowed(allowed);
+      if (!allowed || !publisher) {
+        cancelRepairs();
+        if (!allowed) clearPublisherDeadline();
+        if (held) {
+          requiresRecovery = true;
+          interruption$.next({ kind: "interrupted" });
+        } else if (requiresRecovery) {
+          if (allowed) waitForPublisher();
+          else interruption$.next({ kind: "resuming" });
+        }
+        if (publisher?.shouldPublish)
+          void publisher.stopPublishing().catch(publishFailure);
+        return;
+      }
+      clearPublisherDeadline();
+      publisher.start(requiresRecovery);
+      void publisher.startPublishing(requiresRecovery).catch(publishFailure);
+      if (requiresRecovery) recoverWanted(publisher);
+    });
+  scope.onEnd(() => {
+    publisher$.value?.setCaptureAllowed(false);
+    clearPublisherDeadline();
+    cancelRepairs();
+  });
+
+  function setCaptureIntent(request: CaptureRequest, enabled: boolean): void {
+    const previous = desired.get(request.source);
+    desired.set(request.source, { request, enabled, followsIntent: true });
+    const publisher = publisher$.value;
+    if (!enabled) {
+      if (
+        request.source === "microphone" &&
+        initialMicrophonePublication.value.kind === "pending"
+      )
+        initialMicrophonePublication.next({ kind: "notRequested" });
+      cancel(request.source);
+      if (previous?.enabled) void publisher?.setEnabled(request.source, false);
+    } else if (previous?.enabled === false) cancel(request.source);
+    if (requiresRecovery && publishing$.value && !interrupted$.value) {
+      if (publisher) recoverWanted(publisher);
+      else waitForPublisher();
+    }
+  }
 
   const participant$ = scope.behavior(
     connection$.pipe(map((c) => c?.livekitRoom.localParticipant ?? null)),
@@ -180,12 +423,32 @@ export function createLivekitLocalMedia({
     enabled: boolean,
   ): Promise<boolean> => {
     const wanted = desired.get(source);
-    if (wanted) wanted.enabled = enabled;
+    if (wanted?.followsIntent && enabled && !wanted.enabled) return false;
+    if (wanted && !wanted.followsIntent) wanted.enabled = enabled;
     // Without a publisher the request waits for the tracks to be created
     const publisher = publisher$.value;
-    if (publisher === null) return enabled;
+    if (publisher === null || (enabled && interrupted$.value)) return enabled;
+    if (
+      enabled &&
+      requiresRecovery &&
+      publishing$.value &&
+      (source === "camera" || source === "microphone")
+    ) {
+      if (repairs.get(source)?.kind === "failed") cancel(source);
+      recoverWanted(publisher);
+      const repair = repairs.get(source);
+      if (repair?.kind === "pending") return repair.result.promise;
+      return repair?.kind !== "failed";
+    }
     const result = await publisher.setEnabled(source, enabled);
-    if (wanted && result !== enabled) wanted.enabled = result;
+    if (
+      wanted &&
+      !wanted.followsIntent &&
+      desired.get(source) === wanted &&
+      wanted.enabled === enabled &&
+      result !== enabled
+    )
+      wanted.enabled = result;
     return result;
   };
 
@@ -199,16 +462,40 @@ export function createLivekitLocalMedia({
   const publish = async (
     request: PublishRequest,
   ): Promise<LocalAudioMediaTrack | LocalVideoMediaTrack> => {
-    desired.set(request.source, { request, enabled: true });
+    const existing = desired.get(request.source);
+    if (existing?.followsIntent && !existing.enabled)
+      throw new Error("Capture is disabled");
+    const wanted = existing?.followsIntent
+      ? existing
+      : { request, enabled: true };
+    desired.set(request.source, wanted);
     const publisher = publisher$.value;
     try {
-      // Before the start, the publisher publishes everything desired itself
-      const publication =
-        (publisher?.started ? await publisher.publish(request) : undefined) ??
-        (await firstValueFrom(publication$(participant$, request.source)));
+      let publication: LocalTrackPublication | undefined;
+      if (
+        request.source !== "screenShare" &&
+        requiresRecovery &&
+        publishing$.value &&
+        !interrupted$.value
+      ) {
+        if (!publisher || !(await setEnabled(request.source, true)))
+          throw new Error("Requested capture is unavailable");
+        publication = participant$.value?.getTrackPublication(
+          livekitSources[request.source],
+        );
+        if (!publication)
+          throw new Error("Requested capture has no current publication");
+      } else {
+        publication =
+          (publisher?.started && !interrupted$.value
+            ? await publisher.publish(request)
+            : undefined) ??
+          (await firstValueFrom(publication$(participant$, request.source)));
+      }
       return await firstValueFrom(trackWithId$(tracks$, publication.trackSid));
     } catch (e) {
-      desired.delete(request.source);
+      if (!existing?.followsIntent && desired.get(request.source) === wanted)
+        desired.delete(request.source);
       throw toMatrixRTCError(e);
     }
   };
@@ -235,7 +522,11 @@ export function createLivekitLocalMedia({
     connectionState$,
     tracks$,
     encryptionError$,
-    setPublishing: (publish) => publishing$.next(publish),
+    interruption$: scope.behavior(interruption$),
+    setCaptureIntent,
+    setPublishing: (publish) => {
+      if (publishing$.value !== publish) publishing$.next(publish);
+    },
     publishError$,
     initialMicrophonePublication$: scope.behavior(initialMicrophonePublication),
     publish,

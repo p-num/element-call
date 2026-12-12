@@ -35,6 +35,7 @@ import { ErrorPage, LoadingPage } from "./FullScreenView";
 import { Initializer } from "./initializer";
 import { useCallBrand } from "./branding/useCallBrand";
 import { type WidgetHelpers } from "./widget";
+import { type NativeCallInterruption } from "./controls";
 import { useTheme } from "./useTheme";
 import { ProcessorProvider } from "./tracks/TrackProcessorContext";
 import { type AppViewModel } from "./state/AppViewModel";
@@ -111,17 +112,25 @@ const MaybeAppBar: FC<SimpleProviderProps> = ({ children }) => {
 };
 
 interface Props {
+  interruption?: NativeCallInterruption;
   vm: AppViewModel;
   /** A point of access to the widget API, if running as a widget. */
   widget: WidgetHelpers | null;
   applyHostReportingChoices?: (acknowledgement: Promise<void>) => Promise<void>;
 }
 
-export const App: FC<Props> = ({ vm, widget, applyHostReportingChoices }) => {
+export const App: FC<Props> = ({
+  vm,
+  widget,
+  interruption,
+  applyHostReportingChoices,
+}) => {
   // The standalone build has no host; the widget build's host is the client it
   // is a widget of.
   const hostBridge = useInitial(() =>
-    widget === null ? nullHostBridge : createWidgetHostBridge(widget),
+    widget === null
+      ? nullHostBridge
+      : createWidgetHostBridge(widget, interruption),
   );
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {

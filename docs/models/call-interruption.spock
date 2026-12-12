@@ -1,0 +1,167 @@
+type Source;
+const MIC: Source;
+const CAMERA: Source;
+const CHECK_CURRENT: Bool;
+const WAIT_FOR_BOTH: Bool;
+const RELEASE_MEMBERSHIP_HOLD: Bool;
+
+type Revision = 0..=2;
+type Publication = 0..=1;
+type Ticket = 0..=1;
+
+struct Request {
+    source: Source,
+    revision: Revision,
+    publication: Publication,
+    admission: Revision,
+}
+
+struct State {
+    active: Bool,
+    allowed: Bool,
+    joined: Bool,
+    initial_joined: Bool,
+    wanted: Map<Source, Bool>,
+    ready: Map<Source, Bool>,
+    enabled: Map<Source, Bool>,
+    revision: Map<Source, Revision>,
+    publication: Publication,
+    admission: Revision,
+    pending: Map<Ticket, Option<Request>>,
+    issued: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        let joined = one_of({false, true});
+        let state = State {
+            active: true, allowed: true, joined, initial_joined: joined,
+            wanted: { s -> true for s: Source },
+            ready: { s -> s == CAMERA for s: Source },
+            enabled: { s -> false for s: Source },
+            revision: { s -> 0 for s: Source },
+            publication: 0, admission: 0,
+            pending: { t -> None for t: Ticket },
+            issued: 0,
+        };
+        state.reconcile()
+    }
+
+    fn reconcile(self) -> State {
+        let siblings_ready = all s: Source { !self.wanted[s] || self.ready[s] };
+        Self { ..self, enabled: {
+            s -> self.active && self.allowed && self.joined &&
+                 self.wanted[s] && self.ready[s] &&
+                 (!WAIT_FOR_BOTH || siblings_ready)
+            for s: Source
+        } }
+    }
+
+    action block(self) -> State {
+        require self.active && self.allowed && self.admission < 2;
+        (Self { ..self, allowed: false, admission: self.admission + 1 }).reconcile()
+    }
+
+    action may_resume(self) -> State {
+        require self.active && !self.allowed;
+        let joined = if RELEASE_MEMBERSHIP_HOLD { true } else { self.joined };
+        (Self { ..self, allowed: true, joined }).reconcile()
+    }
+
+    action set_choice(self, source: Source, enabled: Bool) -> State {
+        require self.active && self.wanted[source] != enabled && self.revision[source] < 2;
+        (Self { ..self, wanted: self.wanted.update(source, enabled),
+                 revision: self.revision.update(source, self.revision[source] + 1) }).reconcile()
+    }
+
+    action begin_recovery(self, source: Source) -> State {
+        require self.active && self.allowed && self.wanted[source] && !self.ready[source] && self.issued < 2;
+        let ticket = self.issued;
+        let request = Request { source, revision: self.revision[source], publication: self.publication, admission: self.admission };
+        Self { ..self, pending: self.pending.update(ticket, Some(request)), issued: self.issued + 1 }
+    }
+
+    action complete(self, ticket: Ticket, successful: Bool) -> State {
+        require let Some(request) = self.pending[ticket];
+        let current = self.active && self.allowed && self.wanted[request.source] &&
+                      request.revision == self.revision[request.source] &&
+                      request.publication == self.publication && request.admission == self.admission;
+        let next = Self { ..self, pending: self.pending.update(ticket, None) };
+        if successful && (current || !CHECK_CURRENT) {
+            let adopted = Self { ..next, ready: next.ready.update(request.source, true) };
+            if !current {
+                Self { ..adopted, enabled: adopted.enabled.update(request.source, true) }
+            } else {
+                adopted.reconcile()
+            }
+        } else {
+            next
+        }
+    }
+
+    action replace_publication(self) -> State {
+        require self.active && self.publication == 0;
+        (Self { ..self, publication: 1,
+                 ready: { s -> false for s: Source } }).reconcile()
+    }
+
+    action stop(self) -> State {
+        require self.active;
+        (Self { ..self, active: false }).reconcile()
+    }
+
+    action next(self) -> State {
+        any {
+            self.block(), self.may_resume(), self.replace_publication(), self.stop(),
+            any source: Source { any { self.set_choice(source, false), self.set_choice(source, true), self.begin_recovery(source) } },
+            any ticket: Ticket { any { self.complete(ticket, true), self.complete(ticket, false) } }
+        }
+    }
+
+    fn no_stale_enable(self) -> Bool {
+        all source: Source {
+            self.enabled[source] ==> (self.active && self.allowed && self.joined && self.wanted[source] && self.ready[source])
+        }
+    }
+
+    fn healthy_source_progresses_independently(self) -> Bool {
+        all source: Source {
+            (self.active && self.allowed && self.joined && self.wanted[source] && self.ready[source]) ==> self.enabled[source]
+        }
+    }
+
+    fn preserves_membership_hold(self) -> Bool {
+        self.joined == self.initial_joined
+    }
+}
+
+model current_source_owner {
+    type Source = { microphone, camera };
+    const MIC = microphone;
+    const CAMERA = camera;
+    const CHECK_CURRENT = true;
+    const WAIT_FOR_BOTH = false;
+    const RELEASE_MEMBERSHIP_HOLD = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_stale_enable, State::healthy_source_progresses_independently, State::preserves_membership_hold];
+    deadlock = false;
+}
+
+model stale_completion_mutation {
+    ..current_source_owner;
+    const CHECK_CURRENT = false;
+    expect = invariant(State::no_stale_enable);
+}
+
+model coupled_sources_mutation {
+    ..current_source_owner;
+    const WAIT_FOR_BOTH = true;
+    expect = invariant(State::healthy_source_progresses_independently);
+}
+
+model clears_other_hold_mutation {
+    ..current_source_owner;
+    const RELEASE_MEMBERSHIP_HOLD = true;
+    expect = invariant(State::preserves_membership_hold);
+}

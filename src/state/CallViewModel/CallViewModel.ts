@@ -9,6 +9,8 @@ Please see LICENSE in the repository root for full details.
 import {
   type AudioCaptureSettings,
   type Behavior,
+  type CaptureRequest,
+  type CallInterruption,
   constant,
   type DisconnectReason,
   type EncryptionSystem,
@@ -116,6 +118,7 @@ import {
 } from "../LayoutSwitchViewModel.ts";
 import {
   createWrappedUserMedia,
+  remoteInterruption$,
   type WrappedUserMediaViewModel,
 } from "../media/WrappedUserMediaViewModel.ts";
 import { type ScreenShareViewModel } from "../media/ScreenShareViewModel.ts";
@@ -145,7 +148,7 @@ export function publishRequest(
   source: "microphone" | "camera",
   mediaDevices: MediaDevices,
   capture: CaptureSettings,
-): PublishRequest {
+): CaptureRequest {
   return source === "microphone"
     ? {
         source,
@@ -166,9 +169,9 @@ export function initialPublishRequests(
   capture: CaptureSettings,
 ): PublishRequest[] {
   const requests: PublishRequest[] = [];
-  if (muteStates.audio.enabled$.value)
+  if (muteStates.audio.captureIntent$.value)
     requests.push(publishRequest("microphone", mediaDevices, capture));
-  if (muteStates.video.enabled$.value)
+  if (muteStates.video.captureIntent$.value)
     requests.push(publishRequest("camera", mediaDevices, capture));
   return requests;
 }
@@ -275,6 +278,7 @@ interface LayoutScanState {
  * (Mocking this interface should allow building a full view in all states.)
  */
 export interface CallViewModel {
+  interruption$: Behavior<CallInterruption>;
   // lifecycle
   autoLeave$: Observable<AutoLeaveReason>;
   /**
@@ -506,10 +510,33 @@ export function createCallViewModel$(
   ) as Behavior<LocalVideoMediaTrack | undefined>;
 
   const followMuteState = (
-    muteState: Pick<MuteStates["audio"], "setHandler" | "allowsEnabledTrack">,
+    muteState: Pick<
+      MuteStates["audio"],
+      | "setHandler"
+      | "allowsEnabledTrack"
+      | "captureIntent$"
+      | "captureUnavailable"
+      | "captureRecovered"
+    >,
     track$: Behavior<LocalMediaTrack | undefined>,
     source: "microphone" | "camera",
   ): void => {
+    rtcParticipation.interruption$.pipe(scope.bind()).subscribe((state) => {
+      if (state.kind === "unavailable" && state.sources?.includes(source))
+        muteState.captureUnavailable();
+      else if (
+        state.kind === "normal" ||
+        ((state.kind === "resuming" || state.kind === "unavailable") &&
+          state.ready?.includes(source))
+      )
+        muteState.captureRecovered();
+    });
+    muteState.captureIntent$.pipe(scope.bind()).subscribe((enabled) => {
+      rtcParticipation.setCaptureIntent(
+        publishRequest(source, mediaDevices, capture),
+        enabled,
+      );
+    });
     muteState.setHandler(async (enabled) => {
       const track = track$.value;
       if (track !== undefined) return track.setEnabled(enabled);
@@ -663,19 +690,22 @@ export function createCallViewModel$(
             // tells apart
             for (let dup = 0; dup < 1 + duplicateTiles; dup++) {
               yield {
-                keys: [dup, mediaId, member.memberId],
+                keys: [dup, mediaId, member.memberId, member.legacyJoinId],
                 data: member,
               };
             }
           }
         },
-        (scope, member$, dup, mediaId, _memberId) => {
+        (scope, member$, dup, mediaId, _memberId, _legacyJoinId) => {
           const member = member$.value;
           return createWrappedUserMedia(scope, {
             id: `${mediaId}:${dup}`,
             userId: member.userId,
             rtcBackendIdentity: member.rtcBackendIdentity,
             member,
+            interruption$: member.local
+              ? rtcParticipation.interruption$
+              : remoteInterruption$(scope, member$, reconnecting$),
             encryptionSystem: options.encryptionSystem,
             transport$: scope.behavior(
               member.transport$.pipe(map((transport) => transport?.raw)),
@@ -1528,6 +1558,7 @@ export function createCallViewModel$(
   });
 
   return {
+    interruption$: rtcParticipation.interruption$,
     autoLeave$: autoLeave$,
     ringingVm$: ringingMedia$,
     ringingStatusLocation: header === HeaderStyle.AppBar ? "app_bar" : "tile",

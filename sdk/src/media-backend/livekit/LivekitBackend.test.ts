@@ -536,6 +536,8 @@ function fakeLivekitRoom(): LivekitRoom {
     setE2EEEnabled: vi.fn(),
     localParticipant: {
       ...mockEmitter(),
+      setCaptureAllowed: vi.fn(),
+      recoverCapture: vi.fn().mockResolvedValue(undefined),
       trackPublications: new Map(),
       getTrackPublication: () => undefined,
     },

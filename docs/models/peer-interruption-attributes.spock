@@ -1,0 +1,83 @@
+const MUTABLE_KEY: Bool;
+const IGNORE_LIFETIME: Bool;
+type Ticket = 0..3;
+
+fn owner(t: Ticket) -> Int { if t == 2 { 2 } else { 1 } }
+fn revision(t: Ticket) -> Int { if t == 1 { 2 } else { 1 } }
+fn held(t: Ticket) -> Bool { t == 0 }
+
+struct State {
+    current: Int,
+    issued: Set<Ticket>,
+    pending: Set<Ticket>,
+    records: Set<Ticket>,
+    cleanup: Map<Ticket, Set<Ticket>>,
+    clear_ack: Bool,
+    successor_ack: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { current: 1, issued: {0}, pending: {0}, records: {},
+            cleanup: {t -> {} for t: Ticket}, clear_ack: false, successor_ack: false }
+    }
+
+    action clear(self) -> State {
+        require !(1 in self.issued);
+        Self { ..self, issued: self.issued | {1}, pending: self.pending | {1},
+            cleanup: self.cleanup.update(1, {t for t in self.records if revision(t) < 2}) }
+    }
+
+    action successor(self) -> State {
+        require 1 in self.issued && !(2 in self.issued);
+        Self { ..self, current: 2, issued: self.issued | {2}, pending: self.pending | {2},
+            cleanup: self.cleanup.update(2, {t for t in self.records if owner(t) != 2}) }
+    }
+
+    action apply(self) -> State {
+        let t = one_of(self.pending);
+        let remove = if MUTABLE_KEY { {old for old in self.records if owner(old) == owner(t)} }
+            else { self.cleanup[t] };
+        Self { ..self, pending: self.pending - {t}, records: (self.records - remove) | {t},
+            clear_ack: self.clear_ack || t == 1, successor_ack: self.successor_ack || t == 2 }
+    }
+
+    action next(self) -> State { any { self.clear(), self.successor(), self.apply() } }
+
+    fn current_clear_survives(self) -> Bool {
+        let acknowledged = if self.current == 1 { self.clear_ack } else { self.successor_ack };
+        let eligible = {t for t in self.records if IGNORE_LIFETIME || owner(t) == self.current};
+        !acknowledged || (eligible.len() > 0 && all t in eligible {
+            (all other in eligible { revision(t) >= revision(other) }) ==> !held(t)
+        })
+    }
+}
+
+model immutable_attributes {
+    const MUTABLE_KEY = false;
+    const IGNORE_LIFETIME = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::current_clear_survives];
+    deadlock = false;
+}
+
+model mutable_key_mutation {
+    const MUTABLE_KEY = true;
+    const IGNORE_LIFETIME = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::current_clear_survives];
+    deadlock = false;
+    expect = invariant(State::current_clear_survives);
+}
+
+model wrong_lifetime_mutation {
+    const MUTABLE_KEY = false;
+    const IGNORE_LIFETIME = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::current_clear_survives];
+    deadlock = false;
+    expect = invariant(State::current_clear_survives);
+}

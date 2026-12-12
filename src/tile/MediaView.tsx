@@ -5,7 +5,11 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
-import { type VideoMediaTrack } from "@element-hq/matrixrtc-sdk";
+import {
+  type CallInterruption,
+  type VideoMediaTrack,
+} from "@element-hq/matrixrtc-sdk";
+import type { TFunction } from "i18next";
 import { animated } from "@react-spring/web";
 import {
   type ComponentProps,
@@ -36,7 +40,7 @@ import videoPlaceholder from "../graphics/video-placeholder.gif";
 import { autoVideoFit } from "../utils/videoFit";
 import { type Transport } from "matrix-js-sdk/lib/matrixrtc";
 
-interface Props extends ComponentProps<typeof animated.div> {
+export interface MediaViewProps extends ComponentProps<typeof animated.div> {
   className?: string;
   style?: ComponentProps<typeof animated.div>["style"];
   targetWidth: number;
@@ -65,6 +69,7 @@ interface Props extends ComponentProps<typeof animated.div> {
   currentReaction?: ReactionOption;
   raisedHandOnClick?: () => void;
   waitingForMedia?: boolean;
+  interruption?: CallInterruption;
   audioStreamStats?: RTCInboundRtpStreamStats | RTCOutboundRtpStreamStats;
   videoStreamStats?: RTCInboundRtpStreamStats | RTCOutboundRtpStreamStats;
   rtcBackendIdentity?: string;
@@ -79,7 +84,29 @@ interface Props extends ComponentProps<typeof animated.div> {
   setVideoAspectRatio?: (ratio: number) => void;
 }
 
-export const MediaView: FC<Props> = ({
+export function interruptionLabel(
+  t: TFunction,
+  state: CallInterruption,
+): string {
+  switch (state.kind) {
+    case "normal":
+      return "";
+    case "interrupted":
+      return t("video_tile.on_hold");
+    case "resuming":
+      return t("video_tile.resuming");
+    case "unavailable":
+      if (state.sources?.length === 2)
+        return t("video_tile.capture_interrupted");
+      if (state.sources?.includes("microphone"))
+        return t("video_tile.microphone_interrupted");
+      if (state.sources?.includes("camera"))
+        return t("video_tile.camera_interrupted");
+      return t("video_tile.media_interrupted");
+  }
+}
+
+export const MediaView: FC<MediaViewProps> = ({
   ref,
   className,
   style,
@@ -105,6 +132,7 @@ export const MediaView: FC<Props> = ({
   currentReaction,
   raisedHandOnClick,
   waitingForMedia,
+  interruption,
   audioStreamStats,
   videoStreamStats,
   rtcBackendIdentity,
@@ -234,6 +262,11 @@ export const MediaView: FC<Props> = ({
           <div className={styles.status}>
             {t("video_tile.waiting_for_media")}
             {showConnectionStats ? " " + rtcBackendIdentity : ""}
+          </div>
+        )}
+        {!waitingForMedia && interruption && interruption.kind !== "normal" && (
+          <div className={styles.status} role="status">
+            {interruptionLabel(t, interruption)}
           </div>
         )}
         {showConnectionStats && (

@@ -21,6 +21,8 @@ export function callFailureDiagnostic(
     "connectionLostRefused",
     "connectionLostBudget",
     "microphoneFailed",
+    "microphoneRecoveryFailed",
+    "cameraRecoveryFailed",
     "other",
   ];
   if (
@@ -60,7 +62,11 @@ export function callFailureDiagnostic(
     call.step = String(event.step);
   }
   return {
-    message: "Unsuccessful call",
+    message:
+      event.cause === "microphoneRecoveryFailed" ||
+      event.cause === "cameraRecoveryFailed"
+        ? "Call media recovery failed"
+        : "Unsuccessful call",
     exception: {
       values: [
         {
