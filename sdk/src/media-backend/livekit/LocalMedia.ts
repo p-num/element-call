@@ -306,6 +306,11 @@ export function createLivekitLocalMedia({
                 failed.stopObserving?.();
                 publisher.logRecovery(source, "ready");
                 repairs.set(source, { kind: "ready" });
+                if (
+                  source === "microphone" &&
+                  initialMicrophonePublication.value.kind === "pending"
+                )
+                  initialMicrophonePublication.next({ kind: "published" });
                 reportOutcome();
               },
             );
