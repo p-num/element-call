@@ -91,10 +91,25 @@ describe("decideCallOutcome", () => {
     expect(decideCallOutcome({ ...base, leaveReason: "error" })).toBeNull();
   });
 
-  it("emits missed when the caller times out unanswered", () => {
-    expect(decideCallOutcome({ ...base, leaveReason: "timeout" })).toEqual({
+  it("emits missed when the caller times out after ringing reached a peer", () => {
+    expect(
+      decideCallOutcome({ ...base, leaveReason: "timeout", didRing: true }),
+    ).toEqual({
       notificationEventId: "$notify",
       outcome: "missed",
+    });
+  });
+
+  it("emits unavailable when the caller times out before ringing reached a peer", () => {
+    expect(
+      decideCallOutcome({ ...base, leaveReason: "timeout", didRing: false }),
+    ).toEqual({
+      notificationEventId: "$notify",
+      outcome: "unavailable",
+    });
+    expect(decideCallOutcome({ ...base, leaveReason: "timeout" })).toEqual({
+      notificationEventId: "$notify",
+      outcome: "unavailable",
     });
   });
 

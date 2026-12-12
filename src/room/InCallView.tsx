@@ -257,6 +257,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
             leave$: vm.leave$,
             sentCallNotification$,
             remoteMembers$: vm.remoteMembers$,
+            remoteAlertEventIds$: vm.remoteAlertEventIds$,
             localUserId,
             isDirectCall,
           });

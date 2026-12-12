@@ -31,7 +31,7 @@ export const MAX_RELATED_NOTIFICATION_AGE_MS = 10 * 60 * 1000;
 /** Encrypted Direct-call disposition folded onto `m.rtc.notification`. */
 export const CALL_OUTCOME_EVENT_TYPE = "org.letro.call.outcome";
 
-export type CallOutcomeKind = "answered" | "missed" | "cancelled";
+export type CallOutcomeKind = "answered" | "missed" | "unavailable" | "cancelled";
 
 export type CallLeaveReason =
   | "user"
@@ -67,6 +67,8 @@ export interface DecideCallOutcomeInput {
   relatedNotificationEventId: string | null;
   /** True once another user (excluding own other devices) was observed in the RTC session. */
   wasAnswered: boolean;
+  /** True once a remote peer device confirmed ringing for the outgoing invitation. */
+  didRing?: boolean;
   answeredAtMs: number | null;
   endedAtMs: number;
 }
@@ -75,7 +77,7 @@ export interface DecideCallOutcomeInput {
  * Choose whether to emit `org.letro.call.outcome` and which fields to send.
  *
  * Only Direct / 1:1 ringing calls emit outcomes. Declines stay on
- * `m.rtc.decline`. Caller emits cancelled/missed; answered is emitted by the
+ * `m.rtc.decline`. Caller emits cancelled/missed/unavailable; answered is emitted by the
  * last leaver or caller, and the callee may emit answered too.
  */
 export function decideCallOutcome(
@@ -100,11 +102,14 @@ export function decideCallOutcome(
     };
   }
 
-  // cancelled / missed are caller-only
+  // cancelled / missed / unavailable are caller-only
   if (!isCaller) return null;
 
   if (input.leaveReason === "timeout") {
-    return { notificationEventId, outcome: "missed" };
+    return {
+      notificationEventId,
+      outcome: input.didRing ? "missed" : "unavailable",
+    };
   }
 
   // user hangup or auto-leave while still unanswered

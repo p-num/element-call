@@ -27,6 +27,8 @@ export interface ObserveCallOutcomeProps {
   sentCallNotification$: Observable<CallNotificationWrapper | null>;
   /** Emits current remote RTC memberships; own user's other devices are filtered out. */
   remoteMembers$: Observable<ReadonlyArray<{ userId: string }>>;
+  /** Emits invitation event IDs that confirmed ringing on a peer device. */
+  remoteAlertEventIds$?: Observable<ReadonlySet<string>>;
   localUserId: string;
   /** True only for Direct / 1:1 ringing calls; group calls never emit outcomes. */
   isDirectCall: boolean;
@@ -43,6 +45,7 @@ export function observeCallOutcome({
   leave$,
   sentCallNotification$,
   remoteMembers$,
+  remoteAlertEventIds$,
   localUserId,
   isDirectCall,
 }: ObserveCallOutcomeProps): Observable<CallLeaveReason> {
@@ -54,6 +57,7 @@ export function observeCallOutcome({
   let sentNotificationEventId: string | null = null;
   let wasAnswered = false;
   let answeredAtMs: number | null = null;
+  const alertedEventIds = new Set<string>();
 
   const remotePresent$ = remoteMembers$.pipe(
     map((members) => members.some((member) => member.userId !== localUserId)),
@@ -71,6 +75,13 @@ export function observeCallOutcome({
       }
     }),
   );
+  if (remoteAlertEventIds$) {
+    tracking.push(
+      remoteAlertEventIds$.subscribe((ids) => {
+        for (const id of ids) alertedEventIds.add(id);
+      }),
+    );
+  }
   tracking.push(
     remotePresent$.subscribe((present) => {
       if (wasAnswered || !present) return;
@@ -94,6 +105,9 @@ export function observeCallOutcome({
           sessionStartedAtMs,
         ),
         wasAnswered,
+        didRing:
+          sentNotificationEventId !== null &&
+          alertedEventIds.has(sentNotificationEventId),
         answeredAtMs,
         endedAtMs: Date.now(),
       });

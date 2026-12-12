@@ -297,6 +297,8 @@ export interface CallViewModel {
    * View model for info relating to ringing, timing out, calling back, etc.
    */
   ringingVm$: Behavior<RingingMediaViewModel | null>;
+  /** Invitation event IDs that confirmed ringing on a peer device. */
+  remoteAlertEventIds$: Behavior<ReadonlySet<string>>;
   /**
    * Which visual element the ringing status should be shown in.
    */
@@ -1620,6 +1622,7 @@ export function createCallViewModel$(
     interruption$: rtcParticipation.interruption$,
     autoLeave$: autoLeave$,
     ringingVm$: ringingMedia$,
+    remoteAlertEventIds$,
     ringingStatusLocation: header === HeaderStyle.AppBar ? "app_bar" : "tile",
     leave$: leave$,
     hangup: (): void => userHangup$.next(),

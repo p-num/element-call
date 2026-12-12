@@ -451,6 +451,99 @@ describe("observeCallOutcome", () => {
     scope.end();
   });
 
+  it("emits missed on timeout when a peer device confirmed ringing", async () => {
+    const scope = testScope();
+    const leave$ = new Subject<"timeout">();
+    const remoteAlertEventIds$ = new BehaviorSubject<ReadonlySet<string>>(
+      new Set(),
+    );
+    const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!room:example.org",
+          getLiveTimeline: () => ({ getEvents: () => [] }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(
+            mockNotification("$notify"),
+          ),
+        remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
+        remoteAlertEventIds$,
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    remoteAlertEventIds$.next(new Set(["$notify"]));
+    leave$.next("timeout");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["timeout"]);
+    expect(sendEvent).toHaveBeenCalledWith(
+      "!room:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      {
+        "m.relates_to": {
+          rel_type: "m.reference",
+          event_id: "$notify",
+        },
+        outcome: "missed",
+      },
+    );
+    scope.end();
+  });
+
+  it("emits unavailable on timeout when no peer device confirmed ringing", async () => {
+    const scope = testScope();
+    const leave$ = new Subject<"timeout">();
+    const remoteAlertEventIds$ = new BehaviorSubject<ReadonlySet<string>>(
+      new Set(["$other"]),
+    );
+    const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
+
+    const reasonsPromise = firstValueFrom(
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!room:example.org",
+          getLiveTimeline: () => ({ getEvents: () => [] }),
+        },
+        leave$,
+        sentCallNotification$:
+          new BehaviorSubject<CallNotificationWrapper | null>(
+            mockNotification("$notify"),
+          ),
+        remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
+        remoteAlertEventIds$,
+        localUserId: "@me:example.org",
+        isDirectCall: true,
+      }).pipe(toArray()),
+    );
+
+    leave$.next("timeout");
+    leave$.complete();
+
+    await expect(reasonsPromise).resolves.toEqual(["timeout"]);
+    expect(sendEvent).toHaveBeenCalledWith(
+      "!room:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      {
+        "m.relates_to": {
+          rel_type: "m.reference",
+          event_id: "$notify",
+        },
+        outcome: "unavailable",
+      },
+    );
+    scope.end();
+  });
+
   it("continues leave when send fails", async () => {
     const scope = testScope();
     const leave$ = new Subject<"timeout">();
