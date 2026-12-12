@@ -290,26 +290,29 @@ export function createLivekitLocalMedia({
             kind: "failed",
           };
           repairs.set(source, failed);
-          if (outcome === "failed") {
-            failed.stopObserving = publisher.observeRecoveredCapture(
-              source,
-              () => {
-                if (
-                  repairs.get(source) !== failed ||
-                  publisher$.value !== publisher ||
-                  !active ||
-                  interrupted$.value ||
-                  !publishing$.value ||
-                  !desired.get(source)?.enabled
-                )
-                  return;
-                failed.stopObserving?.();
-                publisher.logRecovery(source, "ready");
-                repairs.set(source, { kind: "ready" });
-                reportOutcome();
-              },
-            );
-          }
+          failed.stopObserving = publisher.observeRecoveredCapture(
+            source,
+            () => {
+              if (
+                repairs.get(source) !== failed ||
+                publisher$.value !== publisher ||
+                !active ||
+                interrupted$.value ||
+                !publishing$.value ||
+                !desired.get(source)?.enabled
+              )
+                return;
+              failed.stopObserving?.();
+              publisher.logRecovery(source, "ready");
+              repairs.set(source, { kind: "ready" });
+              if (
+                source === "microphone" &&
+                initialMicrophonePublication.value.kind === "pending"
+              )
+                initialMicrophonePublication.next({ kind: "published" });
+              reportOutcome();
+            },
+          );
         }
         reportOutcome();
       };
