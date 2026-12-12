@@ -13,6 +13,7 @@ import {
   ParticipantEvent,
   type Room as LivekitRoom,
   Track,
+  TrackEvent,
 } from "livekit-client";
 import { logger } from "matrix-js-sdk/lib/logger";
 import { BehaviorSubject } from "rxjs";
@@ -281,6 +282,95 @@ describe("createLivekitLocalMedia", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(media.interruption$.value.kind).toBe("unavailable");
       expect(participant.recoverCapture).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("confirms a late initial microphone only once its published sender recovers", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup();
+    const { connection, participant } = fakeConnection();
+    const recovery = Promise.withResolvers<void>();
+    vi.mocked(participant.recoverCapture).mockReturnValueOnce(recovery.promise);
+    interrupted$.next(true);
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    await flushPromises();
+
+    vi.useFakeTimers();
+    try {
+      interrupted$.next(false);
+      media.setPublishing(true);
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(media.interruption$.value).toEqual({
+        kind: "unavailable",
+        sources: ["microphone"],
+      });
+
+      const mic = track(participant, Track.Source.Microphone);
+      const output = { readyState: "live", enabled: true, muted: false };
+      Object.assign(mic, { mediaStreamTrack: output });
+      mic.emit(TrackEvent.Restarted, mic);
+      expect(media.initialMicrophonePublication$.value.kind).toBe("pending");
+
+      Object.assign(mic, {
+        sender: { track: output, transport: { state: "connected" } },
+      });
+      mic.emit(TrackEvent.UpstreamResumed, mic);
+      expect(media.interruption$.value.kind).toBe("normal");
+      expect(media.initialMicrophonePublication$.value.kind).toBe("published");
+    } finally {
+      recovery.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("observes recovered capture after a recovery timeout and returns to normal", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup(
+      testScope(),
+      [{ source: "microphone" }, { source: "camera" }],
+    );
+    const { connection, participant } = fakeConnection();
+    const camera = Promise.withResolvers<void>();
+    vi.mocked(participant.recoverCapture).mockImplementation(async (source) => {
+      if (source !== Track.Source.Camera) return;
+      await camera.promise;
+    });
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    media.setPublishing(true);
+    await flushPromises();
+
+    const cameraTrack = track(participant, Track.Source.Camera);
+    const liveTrack = {
+      id: "cam-live",
+      readyState: "live",
+      enabled: true,
+      muted: false,
+    };
+
+    vi.useFakeTimers();
+    try {
+      interrupted$.next(true);
+      media.setPublishing(false);
+      interrupted$.next(false);
+      media.setPublishing(true);
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(media.interruption$.value).toEqual({
+        kind: "unavailable",
+        sources: ["camera"],
+        ready: ["microphone"],
+      });
+
+      Object.assign(cameraTrack, {
+        isStopped: false,
+        mediaStreamTrack: liveTrack,
+        mediaStream: { getTracks: () => [liveTrack] },
+        sender: { track: liveTrack, transport: { state: "connected" } },
+      });
+      cameraTrack.emit(TrackEvent.Restarted, cameraTrack);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(media.interruption$.value).toEqual({ kind: "normal" });
     } finally {
       vi.useRealTimers();
     }
