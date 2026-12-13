@@ -434,8 +434,9 @@ export const InCallView: FC<InCallViewProps> = ({
     (e: ReactPointerEvent) => {
       if (
         e.pointerType === "touch" &&
-        // If an interactive element was tapped, don't count this as a tap on the screen
-        (e.target as Element).closest?.("button, input") === null
+        // If an interactive element or draggable PiP tile was tapped, don't count this as a tap on the screen
+        (e.target as Element).closest?.("button, input, .ec-draggable-tile") ===
+          null
       )
         vm.tapScreen();
     },

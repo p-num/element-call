@@ -92,6 +92,7 @@ import {
   type Alignment,
   type Layout,
   type LayoutMedia,
+  type PipPosition,
   type WindowMode,
 } from "../layout-types.ts";
 import {
@@ -1083,6 +1084,26 @@ export function createCallViewModel$(
       window.controls.onPipMediaOrientationUpdate?.(orientation);
     });
 
+  const oneOnOneSwapped$ = new BehaviorSubject<boolean>(false);
+  const toggleOneOnOneSwap = (): void => {
+    const oneOnOne = oneOnOneLayoutMedia$.value;
+    if (oneOnOne === null || oneOnOne.remote.type === "ringing") return;
+    if (windowMode$.value !== "normal" && !localVideoEnabled$.value) return;
+    oneOnOneSwapped$.next(!oneOnOneSwapped$.value);
+  };
+  combineLatest([oneOnOneLayoutMedia$, localVideoEnabled$, windowMode$])
+    .pipe(scope.bind())
+    .subscribe(([oneOnOne, localVideoEnabled, windowMode]) => {
+      if (
+        oneOnOneSwapped$.value &&
+        (oneOnOne === null ||
+          oneOnOne.remote.type === "ringing" ||
+          (windowMode !== "normal" && !localVideoEnabled))
+      ) {
+        oneOnOneSwapped$.next(false);
+      }
+    });
+
   /**
    * The media to be used to produce a layout.
    */
@@ -1102,6 +1123,7 @@ export function createCallViewModel$(
       layoutSwitchVm.layout$,
       spotlightExpanded$,
       oneOnOneLayoutMedia$,
+      oneOnOneSwapped$,
       localVideoEnabled$,
       spotlightAndPip$,
       grid$,
@@ -1112,6 +1134,7 @@ export function createCallViewModel$(
           layoutMode: layoutSwitchVm.layout$.value,
           spotlightExpanded: spotlightExpanded$.value,
           oneOnOne: oneOnOneLayoutMedia$.value,
+          oneOnOneSwapped: oneOnOneSwapped$.value,
           localVideoEnabled: localVideoEnabled$.value,
           ...spotlightAndPip$.value,
           grid: grid$.value,
@@ -1323,18 +1346,18 @@ export function createCallViewModel$(
     showFooter$.pipe(map((showFooter) => (showFooter ? "lg" : "sm"))),
   );
   /**
-   * The alignment of the small picture-in-picture tile, if present, when in portrait.
+   * The normalized position of the small picture-in-picture tile, if present, when in portrait.
    */
-  const portraitPipAlignment$ = new BehaviorSubject<Alignment>({
-    inline: "end",
-    block: "end",
+  const portraitPipPosition$ = new BehaviorSubject<PipPosition>({
+    xRatio: 1,
+    yRatio: 1,
   });
   /**
-   * The alignment of the small picture-in-picture tile, if present, when in landscape.
+   * The normalized position of the small picture-in-picture tile, if present, when in landscape.
    */
-  const landscapePipAlignment$ = new BehaviorSubject<Alignment>({
-    inline: "end",
-    block: "start",
+  const landscapePipPosition$ = new BehaviorSubject<PipPosition>({
+    xRatio: 1,
+    yRatio: 1,
   });
 
   // There is a cyclical dependency here: the layout algorithms want to know
@@ -1375,27 +1398,34 @@ export function createCallViewModel$(
             case "spotlight-expanded":
               [layout, newTiles] = spotlightExpandedLayout(
                 media,
-                landscapePipAlignment$,
+                landscapePipPosition$,
                 prevTiles,
               );
               break;
-            case "one-on-one-desktop":
+            case "one-on-one-desktop": {
+              const canSwap = media.pip.type !== "ringing";
               [layout, newTiles] = oneOnOneDesktopLayout(
                 media,
-                landscapePipAlignment$,
+                landscapePipPosition$,
+                canSwap ? toggleOneOnOneSwap : undefined,
                 prevTiles,
               );
               pip = layout.pip;
               break;
-            case "one-on-one-mobile":
+            }
+            case "one-on-one-mobile": {
+              const canSwap =
+                media.pip !== undefined && media.spotlight.type !== "ringing";
               [layout, newTiles] = oneOnOneMobileLayout(
                 media,
                 portraitPipSize$,
-                portraitPipAlignment$,
+                portraitPipPosition$,
+                canSwap ? toggleOneOnOneSwap : undefined,
                 prevTiles,
               );
               pip = layout.pip;
               break;
+            }
             case "pip":
               [layout, newTiles] = pipLayout(media, prevTiles);
               break;

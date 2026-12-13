@@ -54,9 +54,10 @@ interface Tile<Model> {
   id: string;
   model: Model;
   onDrag: DragCallback | undefined;
+  onTap: (() => void) | undefined;
 }
 
-type PlacedTile<Model> = Tile<Model> & Rect;
+type PlacedTile<Model> = Tile<Model> & Rect & { dragBounds: Rect };
 
 interface TileSpring {
   opacity: number;
@@ -87,6 +88,7 @@ interface SlotProps<Model> extends Omit<ComponentProps<"div">, "onDrag"> {
   id: string;
   model: Model;
   onDrag?: DragCallback;
+  onTap?: () => void;
   style?: CSSProperties;
   className?: string;
 }
@@ -191,13 +193,22 @@ interface Drag {
    */
   y: number;
   /**
-   * The X coordinate of the dragged tile, as a scalar of the grid width.
+   * The X coordinate of the dragged tile, as a scalar of the available drag span.
    */
   xRatio: number;
   /**
-   * The Y coordinate of the dragged tile, as a scalar of the grid height.
+   * The Y coordinate of the dragged tile, as a scalar of the available drag span.
    */
   yRatio: number;
+  /** Signed release velocity along X in px/ms (optional for tests). */
+  vx?: number;
+  /** Signed release velocity along Y in px/ms (optional for tests). */
+  vy?: number;
+  /** Available drag bounds in grid space (optional for tests). */
+  minX?: number;
+  maxX?: number;
+  minY?: number;
+  maxY?: number;
 }
 
 export type DragCallback = (drag: Drag) => void;
@@ -290,13 +301,13 @@ export function Grid<
 
   const Slot: FC<SlotProps<TileModel>> = useMemo(
     () =>
-      function Slot({ id, model, onDrag, style, className, ...props }) {
+      function Slot({ id, model, onDrag, onTap, style, className, ...props }) {
         const ref = useRef<HTMLDivElement | null>(null);
 
         useEffect(() => {
-          tiles.set(id, { id, model, onDrag });
+          tiles.set(id, { id, model, onDrag, onTap });
           return (): void => void tiles.delete(id);
-        }, [id, model, onDrag]);
+        }, [id, model, onDrag, onTap]);
 
         return (
           <div
@@ -340,13 +351,27 @@ export function Grid<
       ) as HTMLCollectionOf<HTMLElement>;
       for (const slot of slots) {
         const id = slot.getAttribute("data-id")!;
-        if (slot.offsetWidth > 0 && slot.offsetHeight > 0)
+        if (slot.offsetWidth > 0 && slot.offsetHeight > 0) {
+          const parent =
+            slot.offsetParent instanceof HTMLElement
+              ? slot.offsetParent
+              : gridRoot;
+          const parentOffset =
+            parent === gridRoot ? { x: 0, y: 0 } : offset(parent, gridRoot);
+          const dragBounds: Rect = {
+            x: parentOffset.x,
+            y: parentOffset.y,
+            width: parent.clientWidth || gridBounds.width,
+            height: parent.clientHeight || gridBounds.height,
+          };
           result.push({
             ...tiles.get(id)!,
             ...offset(slot, gridRoot),
             width: slot.offsetWidth,
             height: slot.offsetHeight,
+            dragBounds,
           });
+        }
       }
     }
 
@@ -431,9 +456,36 @@ export function Grid<
   const animateDraggedTile = (
     endOfGesture: boolean,
     callback: DragCallback,
+    vx = 0,
+    vy = 0,
   ): void => {
     const { tileId, tileX, tileY } = dragState.current!;
-    const tile = placedTiles.find((t) => t.id === tileId)!;
+    const tile = placedTiles.find((t) => t.id === tileId);
+    if (!tile) return;
+
+    const minX = tile.dragBounds.x;
+    const maxX = Math.max(minX, tile.dragBounds.x + tile.dragBounds.width - tile.width);
+    const minY = tile.dragBounds.y;
+    const maxY = Math.max(minY, tile.dragBounds.y + tile.dragBounds.height - tile.height);
+    const clampedX = Math.min(maxX, Math.max(minX, tileX));
+    const clampedY = Math.min(maxY, Math.max(minY, tileY));
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+
+    if (endOfGesture) {
+      callback({
+        x: clampedX,
+        y: clampedY,
+        xRatio: spanX > 0 ? (clampedX - minX) / spanX : 1,
+        yRatio: spanY > 0 ? (clampedY - minY) / spanY : 1,
+        vx,
+        vy,
+        minX,
+        maxX,
+        minY,
+        maxY,
+      });
+    }
 
     springRef.current
       .find((c) => (c.item as Tile<TileModel>).id === tileId)
@@ -452,10 +504,10 @@ export function Grid<
               delay: (key): number => (key === "zIndex" ? 500 : 0),
             }
           : {
-              scale: 1.1,
+              scale: 1.05,
               zIndex: 2,
-              x: tileX,
-              y: tileY,
+              x: clampedX,
+              y: clampedY,
               immediate:
                 immediate ||
                 ((key): boolean =>
@@ -463,14 +515,6 @@ export function Grid<
             },
       )
       .catch(logger.error);
-
-    if (endOfGesture)
-      callback({
-        x: tileX,
-        y: tileY,
-        xRatio: tileX / (gridBounds.width - tile.width),
-        yRatio: tileY / (gridBounds.height - tile.height),
-      });
   };
 
   // Callback for useDrag. We could call useDrag here, but the default
@@ -487,42 +531,71 @@ export function Grid<
       tap,
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
+      event,
+      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+      // @ts-ignore
       initial: [initialX, initialY],
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
       delta: [dx, dy],
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
+      velocity: [velX, velY],
+      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+      // @ts-ignore
+      direction: [dirX, dirY],
+      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+      // @ts-ignore
       last,
     }: Parameters<Handler<"drag", EventTypes["drag"]>>[0],
   ): void => {
-    if (!tap) {
+    const tileDef = tiles.get(tileId);
+    if (!tileDef) return;
+
+    if (tap) {
+      if (tileDef.onTap) {
+        const target = event?.target;
+        const hitControl =
+          target instanceof Element &&
+          target.closest(
+            'button, a, input, select, textarea, [role="button"], [role="menuitem"]',
+          ) !== null;
+        if (!hitControl) {
+          event?.stopPropagation?.();
+          tileDef.onTap();
+        }
+      }
+      return;
+    }
+
+    const callback = tileDef.onDrag;
+    if (callback != null) {
       const tileController = springRef.current.find(
         (c) => (c.item as Tile<TileModel>).id === tileId,
-      )!;
-      const callback = tiles.get(tileController.item.id)!.onDrag;
+      );
+      if (!tileController) return;
 
-      if (callback != null) {
-        if (dragState.current === null) {
-          const tileSpring = tileController.get();
-          dragState.current = {
-            tileId,
-            tileX: tileSpring.x,
-            tileY: tileSpring.y,
-            cursorX: initialX - gridBounds.x,
-            cursorY: initialY - gridBounds.y + scrollOffset.current,
-          };
-        }
-
-        dragState.current.tileX += dx;
-        dragState.current.tileY += dy;
-        dragState.current.cursorX += dx;
-        dragState.current.cursorY += dy;
-
-        animateDraggedTile(last, callback);
-
-        if (last) dragState.current = null;
+      if (dragState.current === null) {
+        const tileSpring = tileController.get();
+        dragState.current = {
+          tileId,
+          tileX: tileSpring.x,
+          tileY: tileSpring.y,
+          cursorX: initialX - gridBounds.x,
+          cursorY: initialY - gridBounds.y + scrollOffset.current,
+        };
       }
+
+      dragState.current.tileX += dx;
+      dragState.current.tileY += dy;
+      dragState.current.cursorX += dx;
+      dragState.current.cursorY += dy;
+
+      const signedVx = velX * dirX;
+      const signedVy = velY * dirY;
+      animateDraggedTile(last, callback, signedVx, signedVy);
+
+      if (last) dragState.current = null;
     }
   };
 
@@ -560,11 +633,11 @@ export function Grid<
           Slot={Slot}
         />
       </LayoutContext>
-      {tileTransitions((spring, { id, model, onDrag, width, height }) => (
+      {tileTransitions((spring, { id, model, onDrag, onTap, width, height }) => (
         <TileWrapper
           key={id}
           id={id}
-          onDrag={onDrag ? onTileDragRef : null}
+          onDrag={onDrag || onTap ? onTileDragRef : null}
           targetWidth={width}
           targetHeight={height}
           model={model}

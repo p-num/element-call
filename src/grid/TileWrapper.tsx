@@ -78,7 +78,10 @@ const TileWrapper_ = memo(
     return (
       <Tile
         ref={ref}
-        className={classNames(styles.tile, { [styles.draggable]: onDrag })}
+        className={classNames(styles.tile, {
+          [styles.draggable]: onDrag,
+          "ec-draggable-tile": onDrag,
+        })}
         style={{
           opacity,
           scale,

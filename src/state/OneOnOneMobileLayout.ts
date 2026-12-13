@@ -9,9 +9,9 @@ Please see LICENSE in the repository root for full details.
 import { type BehaviorSubject } from "rxjs";
 
 import {
-  type Alignment,
   type OneOnOneMobileLayout,
   type OneOnOneMobileLayoutMedia,
+  type PipPosition,
 } from "./layout-types";
 import { type TileStore } from "./TileStore";
 import { type Behavior } from "./Behavior";
@@ -22,7 +22,8 @@ import { type Behavior } from "./Behavior";
 export function oneOnOneMobileLayout(
   media: OneOnOneMobileLayoutMedia,
   pipSize$: Behavior<"sm" | "lg">,
-  pipAlignment$: BehaviorSubject<Alignment>,
+  pipPosition$: BehaviorSubject<PipPosition>,
+  onSwap: (() => void) | undefined,
   prevTiles: TileStore,
 ): [OneOnOneMobileLayout, TileStore] {
   const update = prevTiles.from(media.pip === undefined ? 0 : 1);
@@ -36,7 +37,8 @@ export function oneOnOneMobileLayout(
       spotlight: tiles.spotlightTile!,
       pip: media.pip && tiles.gridTilesByMedia.get(media.pip),
       pipSize$,
-      pipAlignment$,
+      pipPosition$,
+      onSwap,
     },
     tiles,
   ];

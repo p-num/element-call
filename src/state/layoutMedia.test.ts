@@ -186,6 +186,51 @@ describe("computeLayoutMedia", () => {
     ).toMatchObject({ type: "one-on-one-mobile", pip: undefined });
   });
 
+  it("swaps local and remote in 1:1 desktop and mobile layouts when tapped, except while ringing or without local mobile video", () => {
+    const oneOnOne = { local, remote: alice };
+    expect(layout({ oneOnOne, oneOnOneSwapped: true })).toEqual({
+      type: "one-on-one-desktop",
+      edgeToEdge: false,
+      spotlight: local,
+      pip: alice,
+    });
+    expect(
+      layout({ windowMode: "narrow", oneOnOne, oneOnOneSwapped: true }),
+    ).toEqual({
+      type: "one-on-one-mobile",
+      edgeToEdge: true,
+      spotlight: local,
+      pip: alice,
+    });
+    // Without local video on mobile, there is no PiP to swap into.
+    expect(
+      layout({
+        windowMode: "narrow",
+        oneOnOne,
+        localVideoEnabled: false,
+        oneOnOneSwapped: true,
+      }),
+    ).toEqual({
+      type: "one-on-one-mobile",
+      edgeToEdge: true,
+      spotlight: alice,
+      pip: undefined,
+    });
+    // Ringing never swaps the ringing status tile into spotlight on desktop or mobile.
+    expect(
+      layout({
+        windowMode: "narrow",
+        oneOnOne: { local, remote: ringing },
+        oneOnOneSwapped: true,
+      }),
+    ).toEqual({
+      type: "one-on-one-mobile",
+      edgeToEdge: true,
+      spotlight: ringing,
+      pip: local,
+    });
+  });
+
   it("uses a portrait spotlight in narrow windows for big calls or screen shares", () => {
     expect(layout({ windowMode: "narrow" }).type).toBe("grid");
     expect(
