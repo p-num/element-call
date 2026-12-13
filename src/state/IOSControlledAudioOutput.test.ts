@@ -238,4 +238,32 @@ describe("Explicit selection", () => {
 
     expect(selected()).toEqual({ id: SPEAKER.id, virtualEarpiece: false });
   });
+
+  it("preserves explicit speaker choice across a transient interruption route blip instead of dropping to quiet virtual earpiece", () => {
+    const output = new IOSControlledAudioOutput(
+      constant(false),
+      testScope,
+      "audio",
+    );
+    const selected = latestSelection(output);
+
+    availableOutputDevices$.next([SPEAKER]);
+    expect(selected()).toEqual({
+      id: EARPIECE_CONFIG_ID,
+      virtualEarpiece: true,
+    });
+
+    output.select(SPEAKER.id);
+    expect(selected()).toEqual({ id: SPEAKER.id, virtualEarpiece: false });
+
+    // Competing call temporarily changes route to non-speaker dummy, then speaker returns with a refreshed UID.
+    availableOutputDevices$.next([HEADSET]);
+    const refreshedSpeaker = { ...SPEAKER, id: "speaker-refreshed" };
+    availableOutputDevices$.next([refreshedSpeaker]);
+
+    expect(selected()).toEqual({
+      id: refreshedSpeaker.id,
+      virtualEarpiece: false,
+    });
+  });
 });

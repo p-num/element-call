@@ -58,6 +58,23 @@ import { toMediaConnectionState } from "./connectionState";
 const captureSources = ["microphone", "camera"] as const;
 // A hung browser promise keeps its SDK lock. The deadline revokes this attempt without starting another.
 const captureRecoveryMs = 10_000;
+// Bounded automatic retries when another OS call (e.g. WhatsApp/FaceTime) is still releasing hardware.
+const hardwareBusyRetryDelaysMs = [300, 900, 1800] as const;
+
+function isTransientHardwareBusyError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error && typeof error.name === "string" ? error.name : "";
+  const message =
+    "message" in error && typeof error.message === "string" ? error.message : "";
+  if (name === "NotAllowedError" || name === "SecurityError") return false;
+  return (
+    name === "NotReadableError" ||
+    name === "AbortError" ||
+    name === "TrackInvalidError" ||
+    message.includes("browser-muted") ||
+    message.includes("Could not recover")
+  );
+}
 
 interface Props {
   interrupted$?: Behavior<boolean>;
@@ -183,14 +200,23 @@ export function createLivekitLocalMedia({
         result: PromiseWithResolvers<boolean>;
       }
     | { kind: "ready" }
-    | { kind: "failed"; stopObserving?: () => void };
+    | {
+        kind: "failed";
+        stopObserving?: () => void;
+        retryTimer?: ReturnType<typeof setTimeout>;
+      };
   const repairs = new Map<CaptureSource, Repair>();
+  const retryAttempts = new Map<CaptureSource, number>();
   let requiresRecovery = false;
   let publisherDeadline: ReturnType<typeof setTimeout> | undefined;
   function cancel(source: CaptureSource): void {
     const repair = repairs.get(source);
     repairs.delete(source);
-    if (repair?.kind === "failed") repair.stopObserving?.();
+    retryAttempts.delete(source);
+    if (repair?.kind === "failed") {
+      repair.stopObserving?.();
+      clearTimeout(repair.retryTimer);
+    }
     if (repair?.kind === "pending") {
       repair.controller.abort();
       repair.publisher.logRecovery(source, "cancelled");
@@ -284,6 +310,7 @@ export function createLivekitLocalMedia({
         publisher.logRecovery(source, outcome, error);
         operation.result.resolve(outcome === "ready");
         if (outcome === "ready") {
+          retryAttempts.delete(source);
           repairs.set(source, { kind: "ready" });
         } else {
           const failed: Extract<Repair, { kind: "failed" }> = {
@@ -304,6 +331,8 @@ export function createLivekitLocalMedia({
                 )
                   return;
                 failed.stopObserving?.();
+                clearTimeout(failed.retryTimer);
+                retryAttempts.delete(source);
                 publisher.logRecovery(source, "ready");
                 repairs.set(source, { kind: "ready" });
                 if (
@@ -314,6 +343,27 @@ export function createLivekitLocalMedia({
                 reportOutcome();
               },
             );
+          }
+          if (outcome === "failed" && isTransientHardwareBusyError(error)) {
+            const attemptIndex = retryAttempts.get(source) ?? 0;
+            const retryDelay = hardwareBusyRetryDelaysMs[attemptIndex];
+            if (retryDelay !== undefined) {
+              retryAttempts.set(source, attemptIndex + 1);
+              failed.retryTimer = setTimeout(() => {
+                if (
+                  repairs.get(source) !== failed ||
+                  publisher$.value !== publisher ||
+                  !active ||
+                  interrupted$.value ||
+                  !publishing$.value ||
+                  !desired.get(source)?.enabled
+                )
+                  return;
+                failed.stopObserving?.();
+                repairs.delete(source);
+                recoverWanted(publisher);
+              }, retryDelay);
+            }
           }
         }
         reportOutcome();

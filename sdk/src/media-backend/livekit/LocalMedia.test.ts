@@ -377,6 +377,60 @@ describe("createLivekitLocalMedia", () => {
     }
   });
 
+  it("automatically retries transient NotReadableError after an OS call interruption and respects user mute", async () => {
+    const { media, interrupted$, connectionMap$, localTransport$ } = setup(
+      testScope(),
+      [{ source: "microphone" }, { source: "camera" }],
+    );
+    const { connection, participant } = fakeConnection();
+    let micAttempts = 0;
+    let camAttempts = 0;
+    vi.mocked(participant.recoverCapture).mockImplementation(async (source) => {
+      if (source === Track.Source.Microphone) {
+        micAttempts += 1;
+        if (micAttempts === 1) {
+          throw new DOMException("mic busy after WhatsApp", "NotReadableError");
+        }
+      }
+      if (source === Track.Source.Camera) {
+        camAttempts += 1;
+        if (camAttempts <= 2) {
+          throw new DOMException("camera busy after FaceTime", "NotReadableError");
+        }
+      }
+    });
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    media.setPublishing(true);
+    await flushPromises();
+
+    vi.useFakeTimers();
+    try {
+      interrupted$.next(true);
+      media.setPublishing(false);
+      interrupted$.next(false);
+      media.setPublishing(true);
+      await vi.advanceTimersByTimeAsync(0);
+      // Initial attempt failed while competing call was releasing hardware.
+      expect(media.interruption$.value.kind).toBe("unavailable");
+
+      // After 300ms first automatic retry, mic recovers while camera retries once more at +900ms.
+      await vi.advanceTimersByTimeAsync(300);
+      expect(micAttempts).toBe(2);
+      expect(media.interruption$.value).toEqual({
+        kind: "unavailable",
+        sources: ["camera"],
+        ready: ["microphone"],
+      });
+
+      await vi.advanceTimersByTimeAsync(900);
+      expect(camAttempts).toBe(3);
+      expect(media.interruption$.value).toEqual({ kind: "normal" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a newer accepted Off when an old enable fails against an unmuted publication", async () => {
     const { media, connectionMap$, localTransport$ } = setup();
     const first = fakeConnection();

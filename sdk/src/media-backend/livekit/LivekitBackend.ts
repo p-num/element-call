@@ -341,10 +341,14 @@ function observeAudioPlaybackRecovery(
   };
   const tracked = new Map<LivekitRoom, RoomState>();
 
-  const retryPlayback = (room: LivekitRoom, state: RoomState): void => {
+  const retryPlayback = (
+    room: LivekitRoom,
+    state: RoomState,
+    force = false,
+  ): void => {
     if (
       isBlockedPhase(interruption$.value.kind) ||
-      room.canPlaybackAudio !== false ||
+      (!force && room.canPlaybackAudio !== false) ||
       typeof room.startAudio !== "function" ||
       state.retriedBlocked
     )
@@ -353,6 +357,24 @@ function observeAudioPlaybackRecovery(
     void room.startAudio().catch((error: unknown) => {
       log.warn("Could not resume remote audio playback", error);
     });
+    // Also restore volume/playback on any attached remote <audio> elements that
+    // WebKit left ducked or paused after a competing VoIP call (e.g. WhatsApp)
+    // without flipping `room.canPlaybackAudio` to false.
+    if (force && room.remoteParticipants) {
+      for (const participant of room.remoteParticipants.values()) {
+        for (const pub of participant.audioTrackPublications?.values?.() ?? []) {
+          const elements = pub.track?.attachedElements ?? [];
+          for (const el of elements) {
+            if (el instanceof HTMLAudioElement && !el.muted) {
+              if (el.volume > 0 && el.volume < 1) el.volume = 1;
+              if (el.paused) {
+                void el.play().catch(() => {});
+              }
+            }
+          }
+        }
+      }
+    }
   };
 
   const untrack = (room: LivekitRoom): void => {
@@ -395,7 +417,7 @@ function observeAudioPlaybackRecovery(
     if (leftBlocked || recoveredToNormal) {
       for (const [room, roomState] of tracked) {
         roomState.retriedBlocked = false;
-        retryPlayback(room, roomState);
+        retryPlayback(room, roomState, true);
       }
     }
     previousKind = state.kind;

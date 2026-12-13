@@ -625,6 +625,86 @@ describe("createLivekitBackend", () => {
       await flushPromises();
       expect(room.startAudio).toHaveBeenCalledOnce();
     });
+
+    it("restores ducked or paused remote audio elements after interruption even when canPlaybackAudio stayed true", async () => {
+      fetchMock.post(homeserverEndpoint, 404);
+      fetchMock.post(`${exampleServiceUrl}/delegate_delayed_leave`, 404);
+      const interrupted$ = new BehaviorSubject(false);
+      const b = createLivekitBackend(
+        testScope(),
+        {
+          roomId: "!room:example.org",
+          slotId: "m.call#ROOM",
+          ownMembershipIdentity: ownMemberMock,
+          interrupted$,
+          publish: [{ source: "microphone" }],
+          encryptionSystem: { kind: E2eeType.NONE },
+          mediaKeys$: NEVER,
+          timings: defaultSessionTimings,
+          logger,
+        },
+        { client },
+      );
+      const prepared = b.prepareLocalTransport(bothTransport);
+      const room = connections[0].connection.livekitRoom as LivekitRoom & {
+        canPlaybackAudio: boolean;
+        startAudio: ReturnType<typeof vi.fn>;
+        emit: (event: string, ...args: unknown[]) => void;
+      };
+      const micTrack = {
+        ...mockEmitter(),
+        isMuted: false,
+        isUpstreamPaused: false,
+        pauseUpstream: vi.fn(async () => {
+          micTrack.isUpstreamPaused = true;
+          await Promise.resolve();
+        }),
+        resumeUpstream: vi.fn(async () => {
+          micTrack.isUpstreamPaused = false;
+          await Promise.resolve();
+        }),
+      };
+      const micPub = {
+        track: micTrack,
+        source: "microphone",
+        trackSid: "TR_mic",
+        isMuted: false,
+        mute: vi.fn(),
+        unmute: vi.fn(),
+      };
+      Object.assign(room.localParticipant, {
+        getTrackPublication: () => micPub,
+        setMicrophoneEnabled: vi.fn(async () => Promise.resolve(micPub)),
+        unpublishTrack: vi.fn(async () => Promise.resolve(undefined)),
+      });
+      room.localParticipant.trackPublications.set("TR_mic", micPub as never);
+      room.canPlaybackAudio = true;
+      room.startAudio = vi.fn(async () => {});
+      const audioEl = document.createElement("audio");
+      audioEl.muted = false;
+      audioEl.volume = 0.25;
+      const playSpy = vi.spyOn(audioEl, "play").mockResolvedValue(undefined);
+      room.remoteParticipants.set("peer-1", {
+        audioTrackPublications: new Map([
+          ["t1", { track: { attachedElements: [audioEl] } }],
+        ]),
+      } as never);
+      await prepared;
+      b.local.setPublishing(true);
+      await flushPromises();
+
+      interrupted$.next(true);
+      b.local.setPublishing(false);
+      await flushPromises();
+
+      interrupted$.next(false);
+      b.local.setPublishing(true);
+      await flushPromises();
+
+      expect(room.startAudio).toHaveBeenCalledOnce();
+      expect(audioEl.volume).toBe(1);
+      expect(playSpy).toHaveBeenCalledOnce();
+    });
   });
 });
 
