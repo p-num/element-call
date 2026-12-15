@@ -786,11 +786,13 @@ export const InCallView: FC<InCallViewProps> = ({
       <RingingAudioRenderer vm={ringingVm} muted={muteAllAudio} />
       {reconnectingToast}
       {screenShareToast}
-      {!reconnecting && interruption.kind !== "normal" && (
-        <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
-          {interruptionLabel(t, interruption)}
-        </Toast>
-      )}
+      {!reconnecting &&
+        (interruption.kind === "resuming" ||
+          interruption.kind === "unavailable") && (
+          <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
+            {interruptionLabel(t, interruption)}
+          </Toast>
+        )}
       {earpieceOverlay}
       <ReactionsOverlay vm={vm} />
       {footer}

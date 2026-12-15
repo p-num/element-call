@@ -724,8 +724,11 @@ export function createCallViewModel$(
             userId: member.userId,
             rtcBackendIdentity: member.rtcBackendIdentity,
             member,
+            // Never render local hold/interruption badges on our own tile — peer
+            // hold badges belong on the interrupted participant's remote tile
+            // (matching native iOS/Android). Local recovery banners stay in InCallView.
             interruption$: member.local
-              ? rtcParticipation.interruption$
+              ? constant<CallInterruption>({ kind: "normal" })
               : remoteInterruption$(scope, member$, reconnecting$),
             encryptionSystem: options.encryptionSystem,
             transport$: scope.behavior(
