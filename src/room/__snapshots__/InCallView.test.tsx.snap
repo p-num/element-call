@@ -98,11 +98,14 @@ exports[`InCallView > rendering > renders 1`] = `
           data-id="1"
         >
           <div
-            class="_slot_185815 _local_185815 _slot_b0d1cd"
-            data-block-alignment="start"
-            data-id="0"
-            data-inline-alignment="end"
-          />
+            class="_pipArea_185815"
+          >
+            <div
+              class="_local_185815 _slot_b0d1cd"
+              data-id="0"
+              style="--pip-x: 1; --pip-y: 1;"
+            />
+          </div>
         </div>
       </div>
     </div>
