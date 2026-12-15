@@ -292,6 +292,10 @@ interface LayoutScanState {
  */
 export interface CallViewModel {
   interruption$: Behavior<CallInterruption>;
+  remoteInterruption$?: Behavior<{
+    displayName: string;
+    interruption: CallInterruption;
+  } | null>;
   // lifecycle
   autoLeave$: Observable<AutoLeaveReason>;
   /**
@@ -1651,8 +1655,34 @@ export function createCallViewModel$(
     }
   });
 
+  const peerInterruptionBanner$ = scope.behavior<{
+    displayName: string;
+    interruption: CallInterruption;
+  } | null>(
+    combineLatest([reconnecting$, rtcParticipation.remoteMembers$]).pipe(
+      switchMap(([reconnecting, members]) => {
+        if (reconnecting || members.length === 0) return of(null);
+        return combineLatest(
+          members.map((member) =>
+            combineLatest([
+              member.displayName$,
+              member.interruption$ ?? constant(null),
+            ]).pipe(
+              map(([displayName, status]) =>
+                status && status.kind !== "normal"
+                  ? { displayName, interruption: status }
+                  : null,
+              ),
+            ),
+          ),
+        ).pipe(map((entries) => entries.find((e) => e !== null) ?? null));
+      }),
+    ),
+  );
+
   return {
     interruption$: rtcParticipation.interruption$,
+    remoteInterruption$: peerInterruptionBanner$,
     autoLeave$: autoLeave$,
     ringingVm$: ringingMedia$,
     remoteAlertEventIds$,

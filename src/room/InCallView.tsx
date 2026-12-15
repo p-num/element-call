@@ -391,6 +391,9 @@ export const InCallView: FC<InCallViewProps> = ({
 
   const muteAllAudio = useBehavior(muteAllAudio$);
   const interruption = useBehavior(vm.interruption$);
+  const remoteInterruption = useBehavior(
+    vm.remoteInterruption$ ?? constant(null),
+  );
   const playbackMuted = muteAllAudio || interruption.kind === "interrupted";
   const toggleAudio = useBehavior(muteStates.audio.toggle$);
   const toggleVideo = useBehavior(muteStates.video.toggle$);
@@ -787,12 +790,20 @@ export const InCallView: FC<InCallViewProps> = ({
       {reconnectingToast}
       {screenShareToast}
       {!reconnecting &&
-        (interruption.kind === "resuming" ||
-          interruption.kind === "unavailable") && (
+        (remoteInterruption !== null ? (
           <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
-            {interruptionLabel(t, interruption)}
+            {remoteInterruption.displayName
+              ? `${remoteInterruption.displayName}: ${interruptionLabel(t, remoteInterruption.interruption)}`
+              : interruptionLabel(t, remoteInterruption.interruption)}
           </Toast>
-        )}
+        ) : (
+          (interruption.kind === "resuming" ||
+            interruption.kind === "unavailable") && (
+            <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
+              {interruptionLabel(t, interruption)}
+            </Toast>
+          )
+        ))}
       {earpieceOverlay}
       <ReactionsOverlay vm={vm} />
       {footer}
