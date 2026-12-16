@@ -23,7 +23,10 @@ import {
 import { useTranslation } from "react-i18next";
 import classNames from "classnames";
 import { Text, Tooltip } from "@vector-im/compound-web";
-import { ErrorSolidIcon } from "@vector-im/compound-design-tokens/assets/web/icons";
+import {
+  ErrorSolidIcon,
+  PauseSolidIcon,
+} from "@vector-im/compound-design-tokens/assets/web/icons";
 
 import styles from "./MediaView.module.css";
 import { Avatar } from "../Avatar";
@@ -265,8 +268,30 @@ export const MediaView: FC<MediaViewProps> = ({
           </div>
         )}
         {!waitingForMedia && interruption && interruption.kind !== "normal" && (
-          <div className={styles.status} role="status" data-tile-status>
-            {interruptionLabel(t, interruption)}
+          <div
+            className={classNames(styles.status, styles.interruptionStatus, {
+              [styles.interruptionStatusCritical]:
+                interruption.kind === "unavailable",
+            })}
+            role="status"
+            data-tile-status
+          >
+            {interruption.kind === "unavailable" ? (
+              <ErrorSolidIcon
+                className={styles.interruptionStatusIcon}
+                width={14}
+                height={14}
+                aria-hidden
+              />
+            ) : (
+              <PauseSolidIcon
+                className={styles.interruptionStatusIcon}
+                width={14}
+                height={14}
+                aria-hidden
+              />
+            )}
+            <span>{interruptionLabel(t, interruption)}</span>
           </div>
         )}
         {showConnectionStats && (

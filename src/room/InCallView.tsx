@@ -20,6 +20,10 @@ import {
 import useMeasure from "react-use-measure";
 import { type MatrixRTCSession } from "matrix-js-sdk/lib/matrixrtc";
 import classNames from "classnames";
+import {
+  ErrorSolidIcon,
+  PauseSolidIcon,
+} from "@vector-im/compound-design-tokens/assets/web/icons";
 import { logger as rootLogger } from "matrix-js-sdk/lib/logger";
 import { useTranslation } from "react-i18next";
 
@@ -592,33 +596,112 @@ export const InCallView: FC<InCallViewProps> = ({
   // need to remove them from the accessibility tree and block focus.
   const contentObscured = !compactPip && (reconnecting || earpieceMode);
 
+  const activeInterruption: {
+    kind: "interrupted" | "resuming" | "unavailable";
+    label: string;
+  } | null =
+    interruption.kind === "interrupted"
+      ? {
+          kind: "interrupted",
+          label: interruptionLabel(t, interruption),
+        }
+      : remoteInterruption !== null &&
+          remoteInterruption.interruption.kind !== "normal"
+        ? {
+            kind: remoteInterruption.interruption.kind,
+            label: remoteInterruption.displayName
+              ? `${remoteInterruption.displayName}: ${interruptionLabel(t, remoteInterruption.interruption)}`
+              : interruptionLabel(t, remoteInterruption.interruption),
+          }
+        : interruption.kind === "resuming" ||
+            interruption.kind === "unavailable"
+          ? {
+              kind: interruption.kind,
+              label: interruptionLabel(t, interruption),
+            }
+          : null;
+
   let pipStatusLabel: string | null = null;
+  let pipStatusKind: "interrupted" | "resuming" | "unavailable" | null = null;
   if (reconnecting) {
     pipStatusLabel = t("common.reconnecting");
   } else if (interruption.kind === "interrupted") {
     pipStatusLabel = interruptionLabel(t, interruption);
-  } else if (remoteInterruption !== null) {
+    pipStatusKind = "interrupted";
+  } else if (
+    remoteInterruption !== null &&
+    remoteInterruption.interruption.kind !== "normal"
+  ) {
     const label = interruptionLabel(t, remoteInterruption.interruption);
     pipStatusLabel =
       showNameTags && remoteInterruption.displayName
         ? `${remoteInterruption.displayName}: ${label}`
         : label;
+    pipStatusKind = remoteInterruption.interruption.kind;
   } else if (
     interruption.kind === "resuming" ||
     interruption.kind === "unavailable"
   ) {
     pipStatusLabel = interruptionLabel(t, interruption);
+    pipStatusKind = interruption.kind;
   }
   const pipStatus = pipStatusLabel !== null && (
     <div
       className={classNames(styles.pipStatus, {
         [styles.aboveNameTag]: showNameTags,
+        [styles.pipStatusHold]: pipStatusKind !== null,
       })}
       role="status"
     >
-      <span>{pipStatusLabel}</span>
+      <span>
+        {pipStatusKind === "unavailable" ? (
+          <ErrorSolidIcon
+            className={styles.pipStatusIcon}
+            width={14}
+            height={14}
+            aria-hidden
+          />
+        ) : pipStatusKind !== null ? (
+          <PauseSolidIcon
+            className={styles.pipStatusIcon}
+            width={14}
+            height={14}
+            aria-hidden
+          />
+        ) : null}
+        <span className={styles.pipStatusLabel}>{pipStatusLabel}</span>
+      </span>
     </div>
   );
+
+  const interruptionBanner = !compactPip &&
+    !reconnecting &&
+    activeInterruption !== null && (
+      <div
+        className={styles.interruptionBanner}
+        data-testid="interruption-banner"
+        data-interruption-kind={activeInterruption.kind}
+        role="status"
+      >
+        <div
+          className={classNames(styles.interruptionBannerCard, {
+            [styles.interruptionBannerCritical]:
+              activeInterruption.kind === "unavailable",
+          })}
+        >
+          <span className={styles.interruptionBannerIcon} aria-hidden>
+            {activeInterruption.kind === "unavailable" ? (
+              <ErrorSolidIcon width={18} height={18} />
+            ) : (
+              <PauseSolidIcon width={18} height={18} />
+            )}
+          </span>
+          <span className={styles.interruptionBannerText}>
+            {activeInterruption.label}
+          </span>
+        </div>
+      </div>
+    );
 
   const Tile = useMemo(
     () =>
@@ -824,27 +907,8 @@ export const InCallView: FC<InCallViewProps> = ({
       <RingingAudioRenderer vm={ringingVm} muted={muteAllAudio} />
       {compactPip ? pipStatus : reconnectingToast}
       {screenShareToast}
-      {!compactPip &&
-        !reconnecting &&
-        (interruption.kind === "interrupted" ? (
-          <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
-            {interruptionLabel(t, interruption)}
-          </Toast>
-        ) : remoteInterruption !== null ? (
-          <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
-            {remoteInterruption.displayName
-              ? `${remoteInterruption.displayName}: ${interruptionLabel(t, remoteInterruption.interruption)}`
-              : interruptionLabel(t, remoteInterruption.interruption)}
-          </Toast>
-        ) : (
-          (interruption.kind === "resuming" ||
-            interruption.kind === "unavailable") && (
-            <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
-              {interruptionLabel(t, interruption)}
-            </Toast>
-          )
-        ))}
       {earpieceOverlay}
+      {interruptionBanner}
       <ReactionsOverlay vm={vm} />
       {footer}
       {showModals && (

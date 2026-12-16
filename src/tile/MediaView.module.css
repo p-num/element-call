@@ -250,6 +250,37 @@ edges, so the avatar and its waves scale with the tile instead. */
   }
 }
 
+.interruptionStatus {
+  place-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 4px;
+  padding-inline: 10px;
+  border-radius: var(--cpd-radius-pill-effect);
+  background: rgba(20, 24, 31, 0.92);
+  border: 1.5px solid #f59e0b;
+  color: #fff;
+  font: var(--cpd-font-body-xs-semibold);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+
+  svg.interruptionStatusIcon {
+    color: #fbbf24;
+    margin-inline-end: 0;
+    block-size: 14px;
+    inline-size: 14px;
+    flex-shrink: 0;
+  }
+}
+
+.interruptionStatusCritical {
+  border-color: #ef4444;
+
+  svg.interruptionStatusIcon {
+    color: #f87171;
+  }
+}
+
 .reactions {
   grid-area: reactions;
   place-self: start end;

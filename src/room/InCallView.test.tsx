@@ -134,6 +134,7 @@ beforeEach(() => {
 interface CreateInCallViewArgs {
   mediaDevices?: ECMediaDevices;
   callViewModelOptions?: Partial<CallViewModelOptions>;
+  vmOverrides?: Partial<CallViewModel>;
   /** If true, wraps the rendered tree in an AppBar provider */
   withAppBar?: boolean;
 }
@@ -143,13 +144,14 @@ function createInCallView(args: CreateInCallViewArgs = {}): RenderResult & {
 } {
   const mediaDevices = args.mediaDevices ?? mockMediaDevices({});
   const muteState = mockMuteStates();
-  const { vm, footerVm, developerSettingsVm, rtcSession } =
+  const { vm: baseVm, footerVm, developerSettingsVm, rtcSession } =
     getBasicCallViewModelEnvironment(
       [local, alice],
       undefined,
       mediaDevices,
       args.callViewModelOptions,
     );
+  const vm = args.vmOverrides ? { ...baseVm, ...args.vmOverrides } : baseVm;
 
   rtcSession.joined = true;
   const room = rtcSession.room;
@@ -381,5 +383,57 @@ describe("ActiveCall", () => {
       window.ResizeObserver = originalResizeObserver;
       root.remove();
     }
+  });
+
+  describe("hold and interruption banner visibility", () => {
+    it("renders remote peer hold above EarpieceOverlay in handset voice calls", () => {
+      const earpieceDevices = mockMediaDevices({
+        audioOutput: {
+          available$: new BehaviorSubject(
+            new Map<string, { type: "speaker" } | { type: "earpiece" }>([
+              ["speaker-id", { type: "speaker" }],
+              ["earpiece-id", { type: "earpiece" }],
+            ]),
+          ),
+          selected$: new BehaviorSubject({
+            id: "earpiece-id",
+            virtualEarpiece: false,
+          }),
+          select: vi.fn(),
+        },
+      });
+      const { container, getByTestId } = createInCallView({
+        mediaDevices: earpieceDevices,
+        vmOverrides: {
+          remoteInterruption$: constant({
+            displayName: "Alice",
+            interruption: { kind: "interrupted" },
+          }),
+        },
+      });
+      const overlay = container.querySelector('[data-show="true"]');
+      const banner = getByTestId("interruption-banner");
+      expect(overlay).not.toBeNull();
+      expect(banner).toBeVisible();
+      expect(banner).toHaveTextContent("Alice: Temporarily on hold");
+      expect(banner.querySelector("svg")).not.toBeNull();
+      // The hold banner must follow EarpieceOverlay in DOM order (and sit on a higher z-index).
+      expect(
+        overlay!.compareDocumentPosition(banner) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("renders local hold banner with icon on the interrupted side", () => {
+      const { getByTestId } = createInCallView({
+        vmOverrides: {
+          interruption$: constant({ kind: "interrupted" }),
+        },
+      });
+      const banner = getByTestId("interruption-banner");
+      expect(banner).toBeVisible();
+      expect(banner).toHaveTextContent("Temporarily on hold");
+      expect(banner.querySelector("svg")).not.toBeNull();
+    });
   });
 });
