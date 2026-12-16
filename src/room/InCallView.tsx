@@ -790,7 +790,11 @@ export const InCallView: FC<InCallViewProps> = ({
       {reconnectingToast}
       {screenShareToast}
       {!reconnecting &&
-        (remoteInterruption !== null ? (
+        (interruption.kind === "interrupted" ? (
+          <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
+            {interruptionLabel(t, interruption)}
+          </Toast>
+        ) : remoteInterruption !== null ? (
           <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
             {remoteInterruption.displayName
               ? `${remoteInterruption.displayName}: ${interruptionLabel(t, remoteInterruption.interruption)}`
