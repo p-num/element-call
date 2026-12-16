@@ -98,6 +98,7 @@ import { createSentCallNotification$ } from "../state/CallViewModel/CallNotifica
 import { ReactionsReader } from "../reactions/ReactionsReader";
 import { MemberAudioRenderer } from "../tracks/MemberAudioRenderer.tsx";
 import { interruptionLabel } from "../tile/MediaView";
+import { platform } from "../Platform";
 import { muteAllAudio$ } from "../state/MuteAllAudioModel.ts";
 import { useMediaDevices } from "../MediaDevicesContext.ts";
 import { EarpieceOverlay } from "./EarpieceOverlay.tsx";
@@ -575,16 +576,49 @@ export const InCallView: FC<InCallViewProps> = ({
     </>
   );
 
+  // The system's floating window on mobile: nothing in it can be tapped, and
+  // it is a few centimetres across, so full-screen overlays and centred toasts
+  // give way to one line of status over the call.
+  const compactPip = layout.type === "pip" && platform !== "desktop";
+
   const earpieceOverlay = (
     <EarpieceOverlay
-      show={earpieceMode && !reconnecting}
+      show={earpieceMode && !reconnecting && !compactPip}
       onBackToVideoPressed={audioOutputSwitcher?.switch}
     />
   );
 
   // If the reconnecting toast or earpiece overlay obscures the media tiles, we
   // need to remove them from the accessibility tree and block focus.
-  const contentObscured = reconnecting || earpieceMode;
+  const contentObscured = !compactPip && (reconnecting || earpieceMode);
+
+  let pipStatusLabel: string | null = null;
+  if (reconnecting) {
+    pipStatusLabel = t("common.reconnecting");
+  } else if (interruption.kind === "interrupted") {
+    pipStatusLabel = interruptionLabel(t, interruption);
+  } else if (remoteInterruption !== null) {
+    const label = interruptionLabel(t, remoteInterruption.interruption);
+    pipStatusLabel =
+      showNameTags && remoteInterruption.displayName
+        ? `${remoteInterruption.displayName}: ${label}`
+        : label;
+  } else if (
+    interruption.kind === "resuming" ||
+    interruption.kind === "unavailable"
+  ) {
+    pipStatusLabel = interruptionLabel(t, interruption);
+  }
+  const pipStatus = pipStatusLabel !== null && (
+    <div
+      className={classNames(styles.pipStatus, {
+        [styles.aboveNameTag]: showNameTags,
+      })}
+      role="status"
+    >
+      <span>{pipStatusLabel}</span>
+    </div>
+  );
 
   const Tile = useMemo(
     () =>
@@ -772,6 +806,7 @@ export const InCallView: FC<InCallViewProps> = ({
     <div
       className={classNames(styles.inRoom, {
         [styles.overflowing]: overflowing,
+        [styles.compactPip]: compactPip,
       })}
       ref={containerRef}
       // Which layout the call has settled on, for tests and for anyone
@@ -787,9 +822,10 @@ export const InCallView: FC<InCallViewProps> = ({
       <CallEventAudioRenderer vm={vm} muted={muteAllAudio} />
       <ReactionsAudioRenderer vm={vm} muted={muteAllAudio} />
       <RingingAudioRenderer vm={ringingVm} muted={muteAllAudio} />
-      {reconnectingToast}
+      {compactPip ? pipStatus : reconnectingToast}
       {screenShareToast}
-      {!reconnecting &&
+      {!compactPip &&
+        !reconnecting &&
         (interruption.kind === "interrupted" ? (
           <Toast open modal={false} onDismiss={onDismissReconnectingToast}>
             {interruptionLabel(t, interruption)}

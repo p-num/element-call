@@ -43,6 +43,7 @@ import { ReactionsSenderProvider } from "../reactions/useReactionsSender";
 import { useRoomEncryptionSystem } from "../e2ee/sharedKeyManagement";
 import { MemberAudioRenderer } from "../tracks/MemberAudioRenderer";
 import type * as MatrixRTCSdk from "@element-hq/matrixrtc-sdk";
+import type * as PlatformModule from "../Platform";
 import { constant, type ObservableScope } from "@element-hq/matrixrtc-sdk";
 import { MediaDevicesContext } from "../MediaDevicesContext";
 import { type MediaDevices as ECMediaDevices } from "../state/MediaDevices";
@@ -77,6 +78,15 @@ vi.mock("@element-hq/matrixrtc-sdk", async (importOriginal) => ({
 }));
 vi.mock("react-use-measure", () => ({
   default: (): [() => void, object] => [(): void => {}, {}],
+}));
+const platformMock = vi.hoisted(() => ({
+  platform: "desktop" as "android" | "ios" | "desktop",
+}));
+vi.mock("../Platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof PlatformModule>()),
+  get platform(): "android" | "ios" | "desktop" {
+    return platformMock.platform;
+  },
 }));
 
 const localRtcMember = mockRtcMembership("@carol:example.org", "CCCC");
@@ -223,6 +233,59 @@ describe("InCallView", () => {
 
       // Clicking the button should call select -> switchFn with the earpiece device id
       expect(switchFn).toHaveBeenCalledWith("earpiece-id");
+    });
+  });
+
+  describe("in the system's floating window on mobile", () => {
+    const earpieceDevices = (): ECMediaDevices =>
+      mockMediaDevices({
+        audioOutput: {
+          available$: new BehaviorSubject(
+            new Map<string, { type: "speaker" } | { type: "earpiece" }>([
+              ["speaker-id", { type: "speaker" }],
+              ["earpiece-id", { type: "earpiece" }],
+            ]),
+          ),
+          selected$: new BehaviorSubject({
+            id: "earpiece-id",
+            virtualEarpiece: false,
+          }),
+          select: vi.fn(),
+        },
+      });
+
+    it("shows the call rather than the handset overlay", () => {
+      platformMock.platform = "android";
+      try {
+        const { container } = createInCallView({
+          mediaDevices: earpieceDevices(),
+          callViewModelOptions: {
+            windowSize$: constant({ width: 180, height: 320 }),
+          },
+        });
+        expect(
+          container.querySelector("[data-layout]")?.getAttribute("data-layout"),
+        ).toBe("pip");
+        expect(
+          container.querySelector("[data-show]")?.getAttribute("data-show"),
+        ).toBe("false");
+      } finally {
+        platformMock.platform = "desktop";
+      }
+    });
+
+    it("still shows the handset overlay full screen", () => {
+      platformMock.platform = "android";
+      try {
+        const { container } = createInCallView({
+          mediaDevices: earpieceDevices(),
+        });
+        expect(
+          container.querySelector("[data-show]")?.getAttribute("data-show"),
+        ).toBe("true");
+      } finally {
+        platformMock.platform = "desktop";
+      }
     });
   });
 });

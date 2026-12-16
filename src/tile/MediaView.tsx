@@ -259,13 +259,13 @@ export const MediaView: FC<MediaViewProps> = ({
           )}
         </div>
         {waitingForMedia && (
-          <div className={styles.status}>
+          <div className={styles.status} data-tile-status>
             {t("video_tile.waiting_for_media")}
             {showConnectionStats ? " " + rtcBackendIdentity : ""}
           </div>
         )}
         {!waitingForMedia && interruption && interruption.kind !== "normal" && (
-          <div className={styles.status} role="status">
+          <div className={styles.status} role="status" data-tile-status>
             {interruptionLabel(t, interruption)}
           </div>
         )}

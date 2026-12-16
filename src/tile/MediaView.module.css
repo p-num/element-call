@@ -157,6 +157,35 @@ unconditionally select the container so we can use cqmin units */
   }
 }
 
+/* A tile the size of a floating window: fixed-size wave steps would run off its
+edges, so the avatar and its waves scale with the tile instead. */
+@container mediaView (max-inline-size: 360px) and (max-block-size: 420px) {
+  .waves + .avatar {
+    inline-size: 44cqmin;
+    block-size: 44cqmin;
+  }
+
+  .wave:nth-child(1) {
+    inline-size: 80cqmin;
+    block-size: 80cqmin;
+  }
+
+  .wave:nth-child(2) {
+    inline-size: 68cqmin;
+    block-size: 68cqmin;
+  }
+
+  .wave:nth-child(3) {
+    inline-size: 56cqmin;
+    block-size: 56cqmin;
+  }
+
+  .speakingBorder {
+    inline-size: calc(44cqmin + var(--cpd-space-2x));
+    block-size: calc(44cqmin + var(--cpd-space-2x));
+  }
+}
+
 .avatar > img {
   /* To make avatars scale smoothly with their tiles during animations, we
   override the styles set on the element */

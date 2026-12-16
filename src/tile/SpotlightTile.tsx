@@ -545,7 +545,7 @@ export const SpotlightTile: FC<Props> = ({
         ))}
       </div>
 
-      <div className={styles.bottomRightButtons}>
+      <div className={styles.bottomRightButtons} data-tile-controls>
         {visibleMedia?.type === "screen share" && !visibleMedia.local && (
           <ScreenShareVolumeButton vm={visibleMedia} />
         )}
