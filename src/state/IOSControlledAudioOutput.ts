@@ -86,9 +86,16 @@ export class IOSControlledAudioOutput implements MediaDevice<
   );
 
   private readonly deviceSelection$ = new Subject<string>();
+  private preferredRouteType: "speaker" | "earpiece" | undefined;
 
   public select(id: string): void {
     this.logger.info(`select device: ${id}`);
+    const label = this.available$.value.get(id);
+    if (id === EARPIECE_CONFIG_ID || label?.type === "earpiece") {
+      this.preferredRouteType = "earpiece";
+    } else if (label?.type === "speaker") {
+      this.preferredRouteType = "speaker";
+    }
     this.deviceSelection$.next(id);
   }
 
@@ -102,6 +109,14 @@ export class IOSControlledAudioOutput implements MediaDevice<
         ),
       ],
       (available, preferredId) => {
+        if (preferredId !== undefined) {
+          const preferredLabel = available.get(preferredId);
+          if (preferredId === EARPIECE_CONFIG_ID || preferredLabel?.type === "earpiece") {
+            this.preferredRouteType = "earpiece";
+          } else if (preferredLabel?.type === "speaker") {
+            this.preferredRouteType = "speaker";
+          }
+        }
         const id =
           preferredId !== undefined && available.has(preferredId)
             ? preferredId
@@ -127,12 +142,21 @@ export class IOSControlledAudioOutput implements MediaDevice<
    * override when the device that would otherwise be the default is the
    * speaker: if the host already routed to a headset (e.g. Bluetooth) — which
    * is reported as a plain named device, not "speaker"/"earpiece" — we keep it.
+   * If the user explicitly chose speaker earlier in the call, never silently
+   * drop back to virtual earpiece (0.1x attenuated gain) after a route blip
+   * from a competing OS call (e.g. WhatsApp/FaceTime).
    * This mirrors the Android behaviour in {@link AndroidControlledAudioOutput}.
    */
   private chooseDefaultId(
     available: Map<string, AudioOutputDeviceLabel>,
   ): string | undefined {
     const firstId = available.keys().next().value;
+    if (this.preferredRouteType === "speaker") {
+      for (const [id, label] of available) {
+        if (label.type === "speaker") return id;
+      }
+      return firstId;
+    }
     if (this.initialIntent === "audio") {
       const firstLabel =
         firstId !== undefined ? available.get(firstId) : undefined;

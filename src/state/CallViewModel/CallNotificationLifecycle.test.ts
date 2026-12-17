@@ -12,7 +12,6 @@ import {
   MatrixEvent,
   type Room,
 } from "matrix-js-sdk";
-import { type RTCCallIntent } from "matrix-js-sdk/lib/matrixrtc";
 import { map, mergeMap, NEVER, type Observable, startWith } from "rxjs";
 
 import { withTestScheduler } from "../../utils/test";
@@ -38,6 +37,7 @@ function mockRingEvent(
     event_id: eventId,
     ...(lifetimeMs === undefined ? {} : { lifetime: lifetimeMs }),
     notification_type: "ring",
+    "m.call.intent": "audio",
     sender,
   } as unknown as CallNotificationWrapper;
 }
@@ -56,7 +56,7 @@ const defaultProps = {
 function summarizeRingAttempts$(
   ringAttempts$: Observable<RingAttempt>,
 ): Observable<
-  | { intent: RTCCallIntent; recipient: string }
+  | { intent: RingAttempt["intent"]; recipient: string }
   | { outcome: "accept" | "decline" | "timeout" }
 > {
   return ringAttempts$.pipe(
@@ -129,6 +129,23 @@ test("ring attempt times out after nobody joins", () => {
 
     expectObservable(summarizeRingAttempts$(ringAttempts$)).toBe("-a 29ms A", {
       a: { intent: "audio", recipient: alice.userId },
+      A: { outcome: "timeout" },
+    });
+  });
+});
+
+test("an invitation without a declared intent stays untyped", () => {
+  withTestScheduler(({ scope, expectObservable, hot }) => {
+    const invitation = mockRingEvent("$notif1", 30);
+    delete invitation["m.call.intent"];
+    const { ringAttempts$ } = createCallNotificationLifecycle$({
+      scope,
+      ...defaultProps,
+      sentCallNotification$: hot("-a", { a: invitation }),
+    });
+
+    expectObservable(summarizeRingAttempts$(ringAttempts$)).toBe("-a 29ms A", {
+      a: { intent: undefined, recipient: alice.userId },
       A: { outcome: "timeout" },
     });
   });

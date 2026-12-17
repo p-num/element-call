@@ -72,16 +72,27 @@ function observeInterruptions(
   const log = logger.getChild("[HandsetPlayback]");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let episode: { deadline: number; step: number; attempts: number } | undefined;
-  const eligible = (): boolean =>
-    recovery.graphs > 0 &&
-    !ownerDocument.hidden &&
-    context.state !== "running" &&
-    context.state !== "closed";
+  let lastState: string = context.state;
+  const eligible = (): boolean => {
+    const state: string = context.state;
+    return (
+      recovery.graphs > 0 &&
+      !ownerDocument.hidden &&
+      state !== "running" &&
+      state !== "closed" &&
+      state !== "interrupted"
+    );
+  };
   const cancel = (): void => {
     clearTimeout(timer);
     episode = undefined;
   };
   const update = (): void => {
+    const state: string = context.state;
+    const resumedFromInterrupted =
+      lastState === "interrupted" && state === "suspended";
+    lastState = state;
+    if (resumedFromInterrupted) cancel();
     if (!eligible()) cancel();
     else if (!episode) {
       episode = { deadline: performance.now() + 8000, step: 0, attempts: 0 };

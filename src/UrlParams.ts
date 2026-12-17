@@ -398,7 +398,17 @@ export const computeUrlParams = (search = "", hash = ""): UrlParams => {
     "intent:",
     intent,
     "\nproperties:",
-    redact(properties, "password", "posthogUserId"),
+    redact(
+      properties,
+      "password",
+      "posthogUserId",
+      "posthogApiKey",
+      "sentryDsn",
+      "roomId",
+      "userId",
+      "displayName",
+      "deviceId",
+    ),
     "configuration:",
     configuration,
   );

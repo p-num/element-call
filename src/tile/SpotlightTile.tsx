@@ -35,6 +35,7 @@ import { Menu, MenuItem, Text } from "@vector-im/compound-web";
 import FullScreenMaximiseIcon from "../icons/FullScreenMaximise.svg?react";
 import FullScreenMinimiseIcon from "../icons/FullScreenMinimise.svg?react";
 import { MediaView } from "./MediaView";
+import type { CallInterruption } from "@element-hq/matrixrtc-sdk";
 import styles from "./SpotlightTile.module.css";
 import { useInitial } from "../useInitial";
 import { useMergedRefs } from "../useMergedRefs";
@@ -57,6 +58,7 @@ import { useRootElement } from "../RootElementContext";
 import { type Transport } from "matrix-js-sdk/lib/matrixrtc";
 
 interface SpotlightItemBaseProps {
+  interruption?: CallInterruption;
   ref?: Ref<HTMLDivElement>;
   className?: string;
   "data-id": string;
@@ -123,9 +125,11 @@ const SpotlightUserMediaItem: FC<SpotlightUserMediaItemProps> = ({
 }) => {
   const videoEnabled = useBehavior(vm.videoEnabled$);
   const speaking = useBehavior(vm.speaking$);
+  const interruption = useBehavior(vm.interruption$);
 
   const baseProps: SpotlightUserMediaItemBaseProps &
     RefAttributes<HTMLDivElement> = {
+    interruption,
     setVideoAspectRatio: vm.setVideoAspectRatio,
     videoEnabled,
     soundWaves: props.background === "transparent" ? speaking : undefined,
@@ -541,7 +545,7 @@ export const SpotlightTile: FC<Props> = ({
         ))}
       </div>
 
-      <div className={styles.bottomRightButtons}>
+      <div className={styles.bottomRightButtons} data-tile-controls>
         {visibleMedia?.type === "screen share" && !visibleMedia.local && (
           <ScreenShareVolumeButton vm={visibleMedia} />
         )}

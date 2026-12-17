@@ -55,6 +55,25 @@ export interface VideoProcessor {
   destroy(): Promise<void>;
 }
 
+export type CaptureSource = "microphone" | "camera";
+export type CaptureRequest = Extract<PublishRequest, { source: CaptureSource }>;
+export type CallInterruption =
+  | { kind: "normal" | "interrupted" }
+  | { kind: "resuming"; ready?: readonly CaptureSource[] }
+  | {
+      kind: "unavailable";
+      sources?: readonly CaptureSource[];
+      ready?: readonly CaptureSource[];
+    };
+
+export type PeerInterruptionStatus =
+  | { kind: "inactive" | "unsupported" }
+  | {
+      kind: "pending" | "acknowledged" | "unavailable";
+      sequence: number;
+      status: CallInterruption["kind"];
+    };
+
 /**
  * One thing to publish: a source, where to capture it from and how to encode
  * it. Where the device and the settings are left out, the browser's and
@@ -178,6 +197,8 @@ export type EncryptionError = "MissingKey" | "InvalidKey";
  * backend supplies exactly these two fields per member.
  */
 export interface MemberMedia {
+  /** Current session's advisory status, null when no valid snapshot is available. */
+  interruption$?: Behavior<CallInterruption | null>;
   /**
    * The member's tracks, in publication order, once it has shown up on its
    * transport; null until then ("waiting for media"). An entry stays the same

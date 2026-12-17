@@ -11,6 +11,8 @@ import { Subject } from "rxjs";
 export type CallPhase =
   | "initiation"
   | "ringing"
+  | "firstRemoteAudio"
+  | "firstRemoteVideo"
   | "connected"
   | "disconnected"
   | "reconnected"
@@ -25,7 +27,8 @@ export type EndReason =
   | "ringNotSent"
   | "empty"
   | "slotClosed"
-  | "connectionLost";
+  | "connectionLost"
+  | "unknown";
 export type CallReason =
   | EndReason
   | "failed"
@@ -63,7 +66,15 @@ export type LifecycleReport = {
   reason?: CallReason;
   componentAttemptId: string;
 };
-export type LifecycleAcknowledgement = { hostAttemptId: string };
+export type NativeCallHost = {
+  platform: "ios" | "android";
+  version: string;
+  build: string;
+};
+export type LifecycleAcknowledgement = {
+  hostAttemptId: string;
+  host?: NativeCallHost;
+};
 export type TelemetryEvent = {
   eventName: string;
   [key: string]: string | number | undefined;
@@ -79,8 +90,12 @@ export interface CallTelemetryOptions {
     report: LifecycleReport,
   ): Promise<LifecycleAcknowledgement | undefined> | void;
   reportFailure?(event: TelemetryEvent): void;
+  onHostAcknowledged?(acknowledgement: LifecycleAcknowledgement): void;
+  attributeRtcError?(error: object): void;
+  endAttribution?(): void;
   lifecycleOwner?: "component" | "host";
   isCurrent?(): boolean;
+  canReportCorrelation?(): boolean;
   now?(): number;
   attemptId?: string;
 }
@@ -94,11 +109,16 @@ export class CallTelemetry {
   private terminal = false;
   private ending = false;
   private rang = false;
+  private readonly receivedMedia = new Set<"audio" | "video">();
+  private invitationObserved = false;
+  private invitationId: string | undefined;
+  private invitationReported = false;
   private connectedAt: number | undefined;
   private disconnected = false;
   private participantsMax = 1;
   private sessionId: string | undefined;
   private hostAttemptId: string | undefined;
+  private host: NativeCallHost | undefined;
   private readonly correlationReady = new Subject<void>();
   public readonly correlationReady$ = this.correlationReady.asObservable();
 
@@ -121,6 +141,50 @@ export class CallTelemetry {
     if (!this.isCurrent() || this.terminal || this.ending || this.rang) return;
     this.rang = true;
     this.lifecycle("ringing");
+  }
+
+  public remoteMedia(kind: "audio" | "video"): void {
+    if (
+      !this.isCurrent() ||
+      this.terminal ||
+      this.ending ||
+      this.receivedMedia.has(kind)
+    )
+      return;
+    this.receivedMedia.add(kind);
+    this.lifecycle(kind === "audio" ? "firstRemoteAudio" : "firstRemoteVideo");
+  }
+
+  public async invitationSent(eventId: string): Promise<void> {
+    if (
+      this.invitationObserved ||
+      !this.isCurrent() ||
+      this.options.canReportCorrelation?.() === false ||
+      typeof eventId !== "string" ||
+      !eventId.startsWith("$")
+    )
+      return;
+    this.invitationObserved = true;
+    const bytes = new TextEncoder().encode(
+      `letro-call-invitation-v1\u0000${eventId}`,
+    );
+    const digest = await crypto.subtle
+      ?.digest("SHA-256", bytes)
+      .catch(() => undefined);
+    if (digest === undefined) return;
+    this.invitationId = Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    this.publishInvitation();
+  }
+
+  public attributeRtcError(error: object): void {
+    this.options.attributeRtcError?.(error);
+  }
+
+  public close(): void {
+    this.options.endAttribution?.();
+    this.end("unknown");
   }
 
   public connection(connected: boolean): void {
@@ -154,9 +218,21 @@ export class CallTelemetry {
     if (!this.canCorrelate()) return;
     this.sessionId = update.canonicalRoot;
     this.options.track({
-      ...this.supplementary(),
+      ...this.correlationSupplementary(),
       ...update,
       eventName: "CallCorrelation",
+    });
+  }
+
+  public captureRecoveryFailed(source: "microphone" | "camera"): void {
+    if (!this.isCurrent() || this.terminal || this.ending) return;
+    const joining = this.connectedAt === undefined;
+    this.options.reportFailure?.({
+      ...this.common,
+      eventName: "CallFailure",
+      cause: `${source}RecoveryFailed`,
+      phase: joining ? "joining" : "inCall",
+      ...(joining && { stage: "media", step: "mediaConnection" }),
     });
   }
 
@@ -190,7 +266,7 @@ export class CallTelemetry {
   public end(reason: EndReason = "left"): void {
     if (!this.isCurrent() || this.terminal || this.ending) return;
     this.ending = true;
-    if (this.connectedAt === undefined) {
+    if (this.connectedAt === undefined && reason !== "unknown") {
       this.track("CallJoinOutcome", {
         outcome: "abandoned",
         ...(reason === "left" ? {} : { endReason: reason }),
@@ -227,11 +303,29 @@ export class CallTelemetry {
   public canCorrelate(): boolean {
     return (
       this.isCurrent() &&
+      this.options.canReportCorrelation?.() !== false &&
       !this.terminal &&
       !this.ending &&
       (this.options.lifecycleOwner !== "host" ||
         this.hostAttemptId !== undefined)
     );
+  }
+
+  private publishInvitation(): void {
+    if (
+      !this.canCorrelate() ||
+      this.invitationReported ||
+      this.invitationId === undefined
+    )
+      return;
+    this.invitationReported = true;
+    this.options.track({
+      ...this.correlationSupplementary(),
+      eventName: "CallCorrelation",
+      correlationKind: "invitation",
+      invitationId: this.invitationId,
+      invitationRole: "sent",
+    });
   }
 
   private lifecycle(phase: CallPhase, reason?: CallReason): void {
@@ -258,17 +352,47 @@ export class CallTelemetry {
           if (
             !this.isCurrent() ||
             this.terminal ||
+            this.ending ||
             reply === undefined ||
             !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
               reply.hostAttemptId,
-            ) ||
-            this.hostAttemptId !== undefined
+            )
           )
             return;
-          this.hostAttemptId = reply.hostAttemptId;
-          this.correlationReady.next();
+          const hostAttemptId = reply.hostAttemptId.toLowerCase();
+          if (
+            this.hostAttemptId !== undefined &&
+            this.hostAttemptId !== hostAttemptId
+          )
+            return;
+          const host = validNativeCallHost(reply.host);
+          if (this.host === undefined && host !== undefined) {
+            this.host = host;
+            this.options.onHostAcknowledged?.({
+              hostAttemptId,
+              host,
+            });
+          }
+          if (this.hostAttemptId === undefined) {
+            this.hostAttemptId = hostAttemptId;
+            this.publishInvitation();
+            this.correlationReady.next();
+          }
         })
         .catch(() => {});
+  }
+
+  private correlationSupplementary(): TelemetryEvent {
+    return {
+      ...this.supplementary(),
+      ...(this.host === undefined
+        ? {}
+        : {
+            callPlatform: this.host.platform,
+            hostAppVersion: this.host.version,
+            hostAppBuild: this.host.build,
+          }),
+    };
   }
 
   private supplementary(): TelemetryEvent {
@@ -298,4 +422,23 @@ export class CallTelemetry {
   private isCurrent(): boolean {
     return this.options.isCurrent?.() !== false;
   }
+}
+
+function validNativeCallHost(
+  host: NativeCallHost | undefined,
+): NativeCallHost | undefined {
+  if (
+    host &&
+    (host.platform === "ios" || host.platform === "android") &&
+    typeof host.version === "string" &&
+    /^\d{1,8}(?:\.\d{1,8}){1,3}$/.test(host.version) &&
+    typeof host.build === "string" &&
+    /^\d{1,18}$/.test(host.build)
+  )
+    return {
+      platform: host.platform,
+      version: host.version,
+      build: host.build,
+    };
+  return undefined;
 }

@@ -15,6 +15,7 @@ import {
   map,
   NEVER,
   type Observable,
+  Subject,
   switchMap,
 } from "rxjs";
 import {
@@ -34,6 +35,11 @@ import {
   testScope,
 } from "../../utils/test.ts";
 import { E2eeType } from "../../e2ee/e2eeType.ts";
+import {
+  type HostRequest,
+  nullHostBridge,
+  type RemoteCallAlertRequest,
+} from "../../HostBridge.ts";
 import {
   alice,
   aliceId,
@@ -1525,7 +1531,7 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
     });
   });
 
-  test("recipient has placeholder tile while ringing or timed out", () => {
+  test("recipient has an untyped placeholder for an invitation without intent", () => {
     withTestScheduler(({ schedule, expectObservable }) => {
       withCallViewModel(
         {
@@ -1547,7 +1553,7 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
             b: expect.objectContaining({
               type: "ringing",
               userId: alice.userId,
-              intent: "audio",
+              intent: undefined,
             }),
           });
           // Layout should show placeholder media for the participant we're
@@ -1580,10 +1586,10 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
           // Fire a ringing notification
           schedule("n", {
             n: () => {
-              rtcSession.emit(
-                MatrixRTCSessionEvent.DidSendCallNotification,
-                mockRingEvent("$notif1", 30),
-              );
+              rtcSession.emit(MatrixRTCSessionEvent.DidSendCallNotification, {
+                ...mockRingEvent("$notif1", 30),
+                "m.call.intent": "audio",
+              });
             },
           });
 
@@ -1614,6 +1620,69 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
         { waitForCallPickup: true },
       );
     });
+  });
+
+  test("host remoteAlert transitions matching invitation to Ringing and acknowledges wrong/duplicate/redial alerts", () => {
+    const remoteAlert$ = new Subject<HostRequest<RemoteCallAlertRequest>>();
+    withCallViewModel(
+      {
+        roomMembers: [alice, local],
+      },
+      (vm, rtcSession) => {
+        const roomId = rtcSession.room.roomId;
+        const sendAlert = (
+          data: RemoteCallAlertRequest,
+        ): ReturnType<typeof vi.fn> => {
+          const reply = vi.fn();
+          remoteAlert$.next({ data, reply });
+          return reply;
+        };
+
+        // Early arrival before DidSendCallNotification is acknowledged and buffered
+        const earlyReply = sendAlert({ room_id: roomId, event_id: "$early" });
+        expect(earlyReply).toHaveBeenCalledOnce();
+        expect(getValue(vm.ringingVm$)).toBeNull();
+
+        // Matching early invitation immediately reflects Ringing
+        rtcSession.emit(
+          MatrixRTCSessionEvent.DidSendCallNotification,
+          mockRingEvent("$early", 30_000),
+        );
+        expect(getValue(getValue(vm.ringingVm$)!.remoteAlert$)).toBe(true);
+
+        // Redial resets to Calling and ignores stale/wrong-room/malformed alerts
+        rtcSession.emit(
+          MatrixRTCSessionEvent.DidSendCallNotification,
+          mockRingEvent("$redial", 30_000),
+        );
+        expect(getValue(getValue(vm.ringingVm$)!.remoteAlert$)).toBe(false);
+
+        const wrongRoomReply = sendAlert({
+          room_id: "!other:example.org",
+          event_id: "$redial",
+        });
+        const wrongEventReply = sendAlert({
+          room_id: roomId,
+          event_id: "$stale",
+        });
+        const malformedReply = sendAlert({ room_id: roomId, event_id: "" });
+        expect(wrongRoomReply).toHaveBeenCalledOnce();
+        expect(wrongEventReply).toHaveBeenCalledOnce();
+        expect(malformedReply).toHaveBeenCalledOnce();
+        expect(getValue(getValue(vm.ringingVm$)!.remoteAlert$)).toBe(false);
+
+        // Matching alert transitions redial to Ringing and duplicate is a replied no-op
+        const matchReply = sendAlert({ room_id: roomId, event_id: "$redial" });
+        const dupReply = sendAlert({ room_id: roomId, event_id: "$redial" });
+        expect(matchReply).toHaveBeenCalledOnce();
+        expect(dupReply).toHaveBeenCalledOnce();
+        expect(getValue(getValue(vm.ringingVm$)!.remoteAlert$)).toBe(true);
+      },
+      {
+        waitForCallPickup: true,
+        hostBridge: { ...nullHostBridge, remoteAlert$ },
+      },
+    );
   });
 
   it.skip("audio output changes when toggling earpiece mode", () => {

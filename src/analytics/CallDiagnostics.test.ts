@@ -292,6 +292,32 @@ describe("pinned SDK handled-call wire boundary", () => {
       }),
     ).toBeNull();
   });
+  it.each(["microphoneRecoveryFailed", "cameraRecoveryFailed"] as const)(
+    "delivers authorized %s diagnostics through the dedicated transport",
+    async (cause) => {
+      const sent: Envelope[] = [];
+      const reporter = createCallDiagnosticReporter(
+        config(() => true),
+        memoryTransport(sent),
+      )!;
+      reporter.capture(
+        {
+          eventName: "CallFailure",
+          attemptId,
+          phase: "inCall",
+          cause,
+          callKind: "dm",
+        },
+        () => true,
+      );
+      await reporter.flush();
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1][0][1]).toMatchObject({
+        message: "Call media recovery failed",
+        contexts: { call: { attemptId, cause, phase: "inCall" } },
+      });
+    },
+  );
 });
 
 describe("dedicated transport envelope acceptance", () => {
@@ -335,6 +361,24 @@ describe("dedicated transport envelope acceptance", () => {
     expect(JSON.stringify(sent)).not.toMatch(
       /private-|trace|attachment|session|client_report/,
     );
+  });
+
+  it("rejects an authorized event whose message was mutated in transit", async () => {
+    const sent: Envelope[] = [];
+    const boundary = new CallDiagnosticTransport(config(() => true));
+    const event = boundary.authorize(failure(), () => true)!;
+    const delegate = memoryTransport(sent)({} as never);
+    const transport = boundary.wrap(delegate);
+    await transport.send([
+      { event_id: event.event_id, sent_at: new Date().toISOString() },
+      [
+        [
+          { type: "event" },
+          { ...event, message: "Call media recovery failed" },
+        ],
+      ],
+    ] as unknown as Envelope);
+    expect(sent).toEqual([]);
   });
 });
 

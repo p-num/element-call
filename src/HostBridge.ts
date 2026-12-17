@@ -6,6 +6,7 @@ Please see LICENSE in the repository root for full details.
 */
 
 import { createContext, use } from "react";
+import type { NativeCallInterruption } from "./controls";
 import { fromEvent, map, NEVER, type Observable } from "rxjs";
 import {
   type IWidgetApiRequest,
@@ -21,6 +22,7 @@ import {
 import {
   type LifecycleReport,
   type LifecycleAcknowledgement,
+  type NativeCallHost,
 } from "./analytics/CallTelemetry";
 
 // Note: these are type aliases rather than interfaces so that they satisfy the
@@ -43,6 +45,12 @@ export type DeviceMuteRequest = {
 
 export type HangupRequest = { wait_for_leave?: boolean } | null | undefined;
 export type HangupReply = { left: boolean };
+
+/** Host confirmation that the remote peer's device presented the incoming call alert. */
+export type RemoteCallAlertRequest = {
+  room_id?: unknown;
+  event_id?: unknown;
+};
 
 /**
  * Something the host has asked of Element Call, which it is expected to
@@ -67,6 +75,7 @@ export interface HostRequest<Data, Reply = void> {
  * The Matrix client it talks to is supplied separately, at startup.
  */
 export interface HostBridge {
+  readonly interrupted$?: NativeCallInterruption["interrupted$"];
   // What Element Call tells the host.
 
   /**
@@ -112,6 +121,8 @@ export interface HostBridge {
   hangUp$: Observable<HostRequest<HangupRequest, HangupReply | void>>;
   /** The host wants to change, or read back, the device mute state. */
   deviceMute$: Observable<HostRequest<DeviceMuteRequest, DeviceMuteState>>;
+  /** The host confirmed an encrypted ringing receipt for an outgoing call invitation. */
+  remoteAlert$?: Observable<HostRequest<RemoteCallAlertRequest>>;
 
   // What the host is, and is capable of.
 
@@ -155,6 +166,7 @@ export const nullHostBridge: HostBridge = {
   join$: NEVER,
   hangUp$: NEVER,
   deviceMute$: NEVER,
+  remoteAlert$: NEVER,
   // Standalone, the account is Element Call's own: it signed the user in, so
   // it may offer to change the profile.
   supportsProfileChanges: true,
@@ -167,7 +179,10 @@ export const nullHostBridge: HostBridge = {
 };
 
 /** Bridges to a host that Element Call is a widget of. */
-export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
+export function createWidgetHostBridge(
+  widget: WidgetHelpers,
+  interruption?: NativeCallInterruption,
+): HostBridge {
   const requests = <Data, Reply>(
     action: string,
   ): Observable<HostRequest<Data, Reply>> =>
@@ -196,6 +211,7 @@ export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
   let connectionSequence = 0;
   let telemetrySequence = 0;
   return {
+    interrupted$: interruption?.interrupted$,
     setAlwaysOnScreen: async (alwaysOnScreen) => {
       await widget.api.setAlwaysOnScreen(alwaysOnScreen);
     },
@@ -226,12 +242,29 @@ export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
         )
       )
         return undefined;
-      return { hostAttemptId };
+      const { hostPlatform, hostAppVersion, hostAppBuild } = response;
+      const host: NativeCallHost | undefined =
+        (hostPlatform === "ios" || hostPlatform === "android") &&
+        typeof hostAppVersion === "string" &&
+        /^\d{1,8}(?:\.\d{1,8}){1,3}$/.test(hostAppVersion) &&
+        typeof hostAppBuild === "string" &&
+        /^\d{1,18}$/.test(hostAppBuild)
+          ? {
+              platform: hostPlatform,
+              version: hostAppVersion,
+              build: hostAppBuild,
+            }
+          : undefined;
+      return {
+        hostAttemptId: hostAttemptId.toLowerCase(),
+        ...(host && { host }),
+      };
     },
     notifyHungUp: async () => send(ElementWidgetActions.HangupCall),
     notifyDeviceMute: async (state) =>
       send(ElementWidgetActions.DeviceMute, state),
     close: async () => {
+      interruption?.end();
       try {
         await send(ElementWidgetActions.Close);
       } finally {
@@ -245,6 +278,7 @@ export function createWidgetHostBridge(widget: WidgetHelpers): HostBridge {
     join$: requests(ElementWidgetActions.JoinCall),
     hangUp$: requests(ElementWidgetActions.HangupCall),
     deviceMute$: requests(ElementWidgetActions.DeviceMute),
+    remoteAlert$: requests(ElementWidgetActions.RemoteCallAlert),
     // The client we are a widget of signed the user in, so the profile is its
     // to manage
     supportsProfileChanges: false,
@@ -287,6 +321,8 @@ function validatedLifecycleReport(
   const phases = [
     "initiation",
     "ringing",
+    "firstRemoteAudio",
+    "firstRemoteVideo",
     "connected",
     "disconnected",
     "reconnected",
@@ -312,6 +348,7 @@ function validatedLifecycleReport(
     "widgetLoadTimedOut",
     "webContentProcessTerminated",
     "componentEnded",
+    "unknown",
   ];
   if (
     !phases.includes(report.phase) ||

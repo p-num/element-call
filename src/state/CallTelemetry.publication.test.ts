@@ -63,6 +63,7 @@ describe("real microphone publication telemetry", () => {
         isLocal: true,
         trackPublications: new Map(),
         setMicrophoneEnabled: microphone,
+        setCaptureAllowed: vi.fn(),
         getTrackPublication: () => undefined,
       } as unknown as LocalParticipant;
       const connection = {

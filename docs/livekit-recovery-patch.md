@@ -62,3 +62,38 @@ then package that one embedded build and preserve the host runtime configuration
 
 These controlled checks verify SDK state transitions. Labeled iPhone interruption
 tests with both peers observing speech and video confirm the physical experience.
+
+## Peer hold notification
+
+Local hold and capture repair do not wait for peer notification. The native host
+supplies call-scoped availability through `interrupted$`. The participation exposes
+`peerInterruptionStatus$` separately. An acknowledgement means the SFU accepted
+the status, not that every peer observed it or that media recovered.
+
+The LiveKit backend stores generic status revisions in participant attributes
+under `io.letro.call.interruption.<publisherSid>.<sequence>`. Each snapshot binds
+the current Matrix member ID, legacy join ID where present, actual SFU participant
+SID, sequence and status. Receivers select the highest valid revision for that
+member and SID. Missing, malformed and disconnected snapshots are unknown.
+
+A clear uses a new key. An older queued update therefore cannot overwrite it.
+Cleanup submits one captured delta that removes only lower revisions and observed
+obsolete SIDs. A normal snapshot stays available for late joiners. Attributes end with the SFU
+participant; this transport does not update Matrix membership or delayed leaves.
+
+Publication requires the actual `canUpdateMetadata` permission. Without it,
+`peerInterruptionStatus$` reports unsupported while local recovery continues.
+Transient publication failures retry within the current connected owner. A denied
+request reports unavailable and waits for another state or permission opportunity.
+The peer can retain the previously reported hold until a clear is accepted. No
+network delivery deadline is guaranteed. Receivers need this attribute reader;
+older receivers continue to show their ordinary media state.
+
+Publication and reception transitions have bounded diagnostic receipts.
+`[PeerInterruption] Publication` records pending, acknowledged or unavailable,
+with status, revision and publisher SID. Unsupported grants have a separate
+warning with that correlation. `[PeerInterruption] Received` records the selected
+valid revision or unknown. Duplicate snapshots do not repeat these receipts, and
+closed owners cannot emit new publication phases. Logs do not include membership
+IDs, third-party apps or caller details. These diagnostic observations do not
+drive media or count a hold as a failed or ended call.

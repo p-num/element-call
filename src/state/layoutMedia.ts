@@ -97,6 +97,8 @@ export interface LayoutMediaInputs {
   spotlightExpanded: boolean;
   /** Set when the call qualifies for a one-on-one layout. */
   oneOnOne: OneOnOneMedia | null;
+  /** Whether the user tapped the floating 1:1 PiP tile to swap local and remote. */
+  oneOnOneSwapped?: boolean;
   localVideoEnabled: boolean;
   spotlight: MediaViewModel[];
   grid: UserMediaViewModel[];
@@ -112,6 +114,7 @@ export function computeLayoutMedia({
   layoutMode,
   spotlightExpanded,
   oneOnOne,
+  oneOnOneSwapped = false,
   localVideoEnabled,
   spotlight,
   grid,
@@ -123,19 +126,27 @@ export function computeLayoutMedia({
       if (layoutMode === "grid")
         return oneOnOne === null
           ? gridLayoutMedia(spotlight, grid)
-          : oneOnOneDesktopLayoutMedia(oneOnOne);
+          : oneOnOneDesktopLayoutMedia(oneOnOne, oneOnOneSwapped);
       return spotlightExpanded
         ? spotlightExpandedLayoutMedia(false, spotlight, pip)
         : spotlightLandscapeLayoutMedia(false, spotlight, grid);
     case "narrow":
       if (oneOnOne !== null)
-        return oneOnOneMobileLayoutMedia(oneOnOne, localVideoEnabled);
+        return oneOnOneMobileLayoutMedia(
+          oneOnOne,
+          localVideoEnabled,
+          oneOnOneSwapped,
+        );
       return grid.length > smallMobileCallThreshold || hasScreenShare(spotlight)
         ? spotlightPortraitLayoutMedia(spotlight, grid)
         : gridLayoutMedia(spotlight, grid);
     case "flat":
       if (oneOnOne !== null)
-        return oneOnOneMobileLayoutMedia(oneOnOne, localVideoEnabled);
+        return oneOnOneMobileLayoutMedia(
+          oneOnOne,
+          localVideoEnabled,
+          oneOnOneSwapped,
+        );
       // Yes, grid mode actually gets you a "spotlight" layout in this window
       // mode.
       return layoutMode === "grid"
@@ -164,8 +175,17 @@ function gridLayoutMedia(
 
 function oneOnOneDesktopLayoutMedia(
   media: OneOnOneMedia,
+  swapped: boolean,
 ): OneOnOneDesktopLayoutMedia {
-  return media.remote.type === "ringing"
+  if (media.remote.type === "ringing") {
+    return {
+      type: "one-on-one-desktop",
+      edgeToEdge: false,
+      spotlight: media.local,
+      pip: media.remote,
+    };
+  }
+  return swapped
     ? {
         type: "one-on-one-desktop",
         edgeToEdge: false,
@@ -199,7 +219,16 @@ function spotlightLandscapeLayoutMedia(
 function oneOnOneMobileLayoutMedia(
   media: OneOnOneMedia,
   localVideoEnabled: boolean,
+  swapped: boolean,
 ): OneOnOneMobileLayoutMedia {
+  if (swapped && localVideoEnabled && media.remote.type !== "ringing") {
+    return {
+      type: "one-on-one-mobile",
+      edgeToEdge: true,
+      spotlight: media.local,
+      pip: media.remote,
+    };
+  }
   return {
     type: "one-on-one-mobile",
     edgeToEdge: true,

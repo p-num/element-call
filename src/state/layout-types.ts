@@ -7,7 +7,6 @@ Please see LICENSE in the repository root for full details.
 
 import { type BehaviorSubject } from "rxjs";
 
-import { type LocalUserMediaViewModel } from "./media/LocalUserMediaViewModel.ts";
 import { type MediaViewModel } from "./media/MediaViewModel.ts";
 import { type RingingMediaViewModel } from "./media/RingingMediaViewModel.ts";
 import { type UserMediaViewModel } from "./media/UserMediaViewModel.ts";
@@ -56,14 +55,14 @@ export interface OneOnOneDesktopLayoutMedia {
   type: "one-on-one-desktop";
   edgeToEdge: false;
   spotlight: UserMediaViewModel;
-  pip: LocalUserMediaViewModel | RingingMediaViewModel;
+  pip: UserMediaViewModel | RingingMediaViewModel;
 }
 
 export interface OneOnOneMobileLayoutMedia {
   type: "one-on-one-mobile";
   edgeToEdge: true;
   spotlight: UserMediaViewModel | RingingMediaViewModel;
-  pip?: LocalUserMediaViewModel;
+  pip?: UserMediaViewModel;
 }
 
 export interface PipLayoutMedia {
@@ -84,6 +83,13 @@ export type LayoutMedia =
 export interface Alignment {
   inline: "start" | "end";
   block: "start" | "end";
+}
+
+export interface PipPosition {
+  /** Normalized horizontal offset in [0, 1] inside the safe area (0 = left, 1 = right). */
+  xRatio: number;
+  /** Normalized vertical offset in [0, 1] inside the safe area (0 = top, 1 = bottom). */
+  yRatio: number;
 }
 
 export interface GridLayout {
@@ -112,14 +118,15 @@ export interface SpotlightExpandedLayout {
   type: "spotlight-expanded";
   spotlight: SpotlightTileViewModel;
   pip?: GridTileViewModel;
-  pipAlignment$: BehaviorSubject<Alignment>;
+  pipPosition$: BehaviorSubject<PipPosition>;
 }
 
 export interface OneOnOneDesktopLayout {
   type: "one-on-one-desktop";
   spotlight: GridTileViewModel;
   pip: GridTileViewModel;
-  pipAlignment$: BehaviorSubject<Alignment>;
+  pipPosition$: BehaviorSubject<PipPosition>;
+  onSwap?: () => void;
 }
 
 export interface OneOnOneMobileLayout {
@@ -127,7 +134,8 @@ export interface OneOnOneMobileLayout {
   spotlight: SpotlightTileViewModel;
   pip?: GridTileViewModel;
   pipSize$: Behavior<"sm" | "lg">;
-  pipAlignment$: BehaviorSubject<Alignment>;
+  pipPosition$: BehaviorSubject<PipPosition>;
+  onSwap?: () => void;
 }
 
 export interface PipLayout {

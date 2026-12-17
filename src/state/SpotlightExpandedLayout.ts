@@ -8,7 +8,7 @@ Please see LICENSE in the repository root for full details.
 import { type BehaviorSubject } from "rxjs";
 
 import {
-  type Alignment,
+  type PipPosition,
   type SpotlightExpandedLayout,
   type SpotlightExpandedLayoutMedia,
 } from "./layout-types";
@@ -19,7 +19,7 @@ import { type TileStore } from "./TileStore";
  */
 export function spotlightExpandedLayout(
   media: SpotlightExpandedLayoutMedia,
-  pipAlignment$: BehaviorSubject<Alignment>,
+  pipPosition$: BehaviorSubject<PipPosition>,
   prevTiles: TileStore,
 ): [SpotlightExpandedLayout, TileStore] {
   const update = prevTiles.from(1);
@@ -32,7 +32,7 @@ export function spotlightExpandedLayout(
       type: media.type,
       spotlight: tiles.spotlightTile!,
       pip: tiles.gridTiles.at(0),
-      pipAlignment$,
+      pipPosition$,
     },
     tiles,
   ];

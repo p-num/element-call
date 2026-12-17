@@ -46,6 +46,7 @@ export enum ElementWidgetActions {
   //   video_enabled?: boolean
   // }
   DeviceMute = "io.element.device_mute",
+  RemoteCallAlert = "org.letro.call.remote_alert",
 }
 
 export interface JoinCallData {
@@ -106,6 +107,7 @@ export const initializeWidget = (
         ElementWidgetActions.JoinCall,
         ElementWidgetActions.HangupCall,
         ElementWidgetActions.DeviceMute,
+        ElementWidgetActions.RemoteCallAlert,
       ].forEach((action) => {
         api.on(`action:${action}`, (ev: CustomEvent<IWidgetApiRequest>) => {
           ev.preventDefault();
@@ -121,7 +123,6 @@ export const initializeWidget = (
       // These are all the event types the app uses
       const sendEvent = [
         EventType.CallNotify, // Sent as a deprecated fallback
-        EventType.RTCNotification,
       ];
       if (sendRoomEvents) {
         sendEvent.push(EventType.RoomMessage);
@@ -132,8 +133,11 @@ export const initializeWidget = (
         EventType.Reaction,
         EventType.RoomRedaction,
         ElementCallReactionEventType,
+        EventType.RTCNotification,
         EventType.RTCDecline,
         EventType.RTCMembership,
+        // Letro Direct-call history; folded onto the notification by the SDK.
+        "org.letro.call.outcome",
       ];
 
       const sendState = [

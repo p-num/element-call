@@ -10,7 +10,9 @@ import {
   type JSX,
   memo,
   type RefObject,
+  useCallback,
   useRef,
+  useState,
 } from "react";
 import { type EventTypes, type Handler, useDrag } from "@use-gesture/react";
 import { type SpringValue } from "@react-spring/web";
@@ -63,6 +65,16 @@ const TileWrapper_ = memo(
     height,
   }: Props<M, R>) => {
     const ref = useRef<R | null>(null);
+    const [, setTargetRevision] = useState(0);
+    // Re-bind @use-gesture listeners whenever the Tile swaps its underlying DOM
+    // element (e.g. LocalUserMediaTile <-> RemoteUserMediaTile during 1:1 PiP
+    // tap-to-swap while TileStore reuses the same GridTileViewModel id).
+    const setTargetRef = useCallback((node: R | null) => {
+      if (ref.current !== node) {
+        ref.current = node;
+        setTargetRevision((rev) => rev + 1);
+      }
+    }, []);
 
     useDrag((state) => onDrag?.current!(id, state), {
       target: ref,
@@ -77,8 +89,11 @@ const TileWrapper_ = memo(
 
     return (
       <Tile
-        ref={ref}
-        className={classNames(styles.tile, { [styles.draggable]: onDrag })}
+        ref={setTargetRef}
+        className={classNames(styles.tile, {
+          [styles.draggable]: onDrag,
+          "ec-draggable-tile": onDrag,
+        })}
         style={{
           opacity,
           scale,

@@ -529,6 +529,40 @@ describe("UrlParams", () => {
         expect.any(Object),
       );
     });
+
+    it("redacts sensitive credentials and PII before logging URL properties", () => {
+      const spy = vi.spyOn(logger, "info");
+      computeUrlParams(
+        "",
+        "#?widgetId=w1&parentUrl=https://host.example&password=secret-pass&posthogUserId=ph-user-123&posthogApiKey=phc_secretkey&sentryDsn=https://key@sentry.example/1&roomId=!secretroom:example.org&userId=@alice:example.org&displayName=Alice%20Secret&deviceId=DEVSECRET",
+      );
+      expect(spy).toHaveBeenCalled();
+      const loggedArgs = spy.mock.calls.at(-1)!;
+      const loggedProperties = loggedArgs[4] as Record<string, unknown>;
+      expect(loggedProperties).toMatchObject({
+        password: "<redacted>",
+        posthogUserId: "<redacted>",
+        posthogApiKey: "<redacted>",
+        sentryDsn: "<redacted>",
+        roomId: "<redacted>",
+        userId: "<redacted>",
+        displayName: "<redacted>",
+        deviceId: "<redacted>",
+      });
+      const serialized = JSON.stringify(loggedArgs);
+      for (const secret of [
+        "secret-pass",
+        "ph-user-123",
+        "phc_secretkey",
+        "https://key@sentry.example/1",
+        "!secretroom:example.org",
+        "@alice:example.org",
+        "Alice Secret",
+        "DEVSECRET",
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+    });
   });
 
   // What Element Call runs with when a host embeds it as a component, which

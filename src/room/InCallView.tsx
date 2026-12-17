@@ -20,6 +20,10 @@ import {
 import useMeasure from "react-use-measure";
 import { type MatrixRTCSession } from "matrix-js-sdk/lib/matrixrtc";
 import classNames from "classnames";
+import {
+  ErrorSolidIcon,
+  PauseSolidIcon,
+} from "@vector-im/compound-design-tokens/assets/web/icons";
 import { logger as rootLogger } from "matrix-js-sdk/lib/logger";
 import { useTranslation } from "react-i18next";
 
@@ -44,7 +48,7 @@ import {
   callViewModelOptionsFromParams,
   type CaptureSettings,
   createCallViewModel$,
-  initialPublishRequests,
+  captureJoinPlan,
 } from "../state/CallViewModel/CallViewModel.ts";
 import { Grid, type TileProps } from "../grid/Grid";
 import { SpotlightTile } from "../tile/SpotlightTile";
@@ -97,6 +101,8 @@ import { Config } from "../config/Config";
 import { createSentCallNotification$ } from "../state/CallViewModel/CallNotificationLifecycle.ts";
 import { ReactionsReader } from "../reactions/ReactionsReader";
 import { MemberAudioRenderer } from "../tracks/MemberAudioRenderer.tsx";
+import { interruptionLabel } from "../tile/MediaView";
+import { platform } from "../Platform";
 import { muteAllAudio$ } from "../state/MuteAllAudioModel.ts";
 import { useMediaDevices } from "../MediaDevicesContext.ts";
 import { EarpieceOverlay } from "./EarpieceOverlay.tsx";
@@ -124,6 +130,7 @@ import {
   createCallTelemetry,
   observeCallTelemetry,
 } from "../state/CallTelemetry";
+import { observeCallOutcome } from "../state/CallViewModel/observeCallOutcome";
 
 declare module "react" {
   interface CSSProperties {
@@ -183,15 +190,13 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       props.matrixRoom,
       rtcSlotOptions(props.e2eeSystem),
     );
+    const joinPlan = captureJoinPlan(props.muteStates, mediaDevices, capture);
     const rtcParticipation = (() => {
       try {
         return slot.join({
           ...rtcParticipationOptions(urlParams),
-          publish: initialPublishRequests(
-            props.muteStates,
-            mediaDevices,
-            capture,
-          ),
+          interrupted$: hostBridge.interrupted$,
+          publish: joinPlan.requests,
         });
       } catch (error) {
         telemetry.fail({ cause: "other", stage: "media", step: "unknown" });
@@ -209,8 +214,10 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       if (
         notification?.notification_type === "ring" &&
         notification.lifetime > 0
-      )
+      ) {
         telemetry.ringing();
+        void telemetry.invitationSent(notification.event_id);
+      }
     });
 
     const vm = createCallViewModel$(
@@ -223,6 +230,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
         ...callViewModelOptionsFromParams(urlParams),
         encryptionSystem: props.e2eeSystem,
         capture,
+        captureJoin: joinPlan.seeds,
         videoProcessor$: scope.behavior(
           trackProcessorState$.pipe(map((state) => state.processor)),
         ),
@@ -237,7 +245,29 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
     );
     setVm(vm);
 
-    vm.leave$.pipe(scope.bind()).subscribe((reason) => {
+    vm.fatalError$.pipe(scope.bind()).subscribe((error) => {
+      if (error) telemetry.attributeRtcError(error);
+    });
+
+    const localUserId = props.client.getUserId();
+    const isDirectCall =
+      autoLeaveWhenOthersLeft || sendNotificationType === "ring";
+    const leaveWithOutcome$ =
+      localUserId === null
+        ? vm.leave$
+        : observeCallOutcome({
+            scope,
+            client: props.client,
+            room: props.matrixRoom,
+            leave$: vm.leave$,
+            sentCallNotification$,
+            remoteMembers$: vm.remoteMembers$,
+            remoteAlertEventIds$: vm.remoteAlertEventIds$,
+            localUserId,
+            isDirectCall,
+          });
+
+    leaveWithOutcome$.pipe(scope.bind()).subscribe((reason) => {
       telemetry.end(
         reason === "timeout"
           ? "unanswered"
@@ -365,6 +395,11 @@ export const InCallView: FC<InCallViewProps> = ({
   const { showControls, header: headerStyle } = useUrlParams();
 
   const muteAllAudio = useBehavior(muteAllAudio$);
+  const interruption = useBehavior(vm.interruption$);
+  const remoteInterruption = useBehavior(
+    vm.remoteInterruption$ ?? constant(null),
+  );
+  const playbackMuted = muteAllAudio || interruption.kind === "interrupted";
   const toggleAudio = useBehavior(muteStates.audio.toggle$);
   const toggleVideo = useBehavior(muteStates.video.toggle$);
   const setAudioEnabled = useBehavior(muteStates.audio.setEnabled$);
@@ -407,8 +442,9 @@ export const InCallView: FC<InCallViewProps> = ({
     (e: ReactPointerEvent) => {
       if (
         e.pointerType === "touch" &&
-        // If an interactive element was tapped, don't count this as a tap on the screen
-        (e.target as Element).closest?.("button, input") === null
+        // If an interactive element or draggable PiP tile was tapped, don't count this as a tap on the screen
+        (e.target as Element).closest?.("button, input, .ec-draggable-tile") ===
+          null
       )
         vm.tapScreen();
     },
@@ -544,16 +580,128 @@ export const InCallView: FC<InCallViewProps> = ({
     </>
   );
 
+  // The system's floating window on mobile: nothing in it can be tapped, and
+  // it is a few centimetres across, so full-screen overlays and centred toasts
+  // give way to one line of status over the call.
+  const compactPip = layout.type === "pip" && platform !== "desktop";
+
   const earpieceOverlay = (
     <EarpieceOverlay
-      show={earpieceMode && !reconnecting}
+      show={earpieceMode && !reconnecting && !compactPip}
       onBackToVideoPressed={audioOutputSwitcher?.switch}
     />
   );
 
   // If the reconnecting toast or earpiece overlay obscures the media tiles, we
   // need to remove them from the accessibility tree and block focus.
-  const contentObscured = reconnecting || earpieceMode;
+  const contentObscured = !compactPip && (reconnecting || earpieceMode);
+
+  const activeInterruption: {
+    kind: "interrupted" | "resuming" | "unavailable";
+    label: string;
+  } | null =
+    interruption.kind === "interrupted"
+      ? {
+          kind: "interrupted",
+          label: interruptionLabel(t, interruption),
+        }
+      : remoteInterruption !== null &&
+          remoteInterruption.interruption.kind !== "normal"
+        ? {
+            kind: remoteInterruption.interruption.kind,
+            label: remoteInterruption.displayName
+              ? `${remoteInterruption.displayName}: ${interruptionLabel(t, remoteInterruption.interruption)}`
+              : interruptionLabel(t, remoteInterruption.interruption),
+          }
+        : interruption.kind === "resuming" ||
+            interruption.kind === "unavailable"
+          ? {
+              kind: interruption.kind,
+              label: interruptionLabel(t, interruption),
+            }
+          : null;
+
+  let pipStatusLabel: string | null = null;
+  let pipStatusKind: "interrupted" | "resuming" | "unavailable" | null = null;
+  if (reconnecting) {
+    pipStatusLabel = t("common.reconnecting");
+  } else if (interruption.kind === "interrupted") {
+    pipStatusLabel = interruptionLabel(t, interruption);
+    pipStatusKind = "interrupted";
+  } else if (
+    remoteInterruption !== null &&
+    remoteInterruption.interruption.kind !== "normal"
+  ) {
+    const label = interruptionLabel(t, remoteInterruption.interruption);
+    pipStatusLabel =
+      showNameTags && remoteInterruption.displayName
+        ? `${remoteInterruption.displayName}: ${label}`
+        : label;
+    pipStatusKind = remoteInterruption.interruption.kind;
+  } else if (
+    interruption.kind === "resuming" ||
+    interruption.kind === "unavailable"
+  ) {
+    pipStatusLabel = interruptionLabel(t, interruption);
+    pipStatusKind = interruption.kind;
+  }
+  const pipStatus = pipStatusLabel !== null && (
+    <div
+      className={classNames(styles.pipStatus, {
+        [styles.aboveNameTag]: showNameTags,
+        [styles.pipStatusHold]: pipStatusKind !== null,
+      })}
+      role="status"
+    >
+      <span>
+        {pipStatusKind === "unavailable" ? (
+          <ErrorSolidIcon
+            className={styles.pipStatusIcon}
+            width={14}
+            height={14}
+            aria-hidden
+          />
+        ) : pipStatusKind !== null ? (
+          <PauseSolidIcon
+            className={styles.pipStatusIcon}
+            width={14}
+            height={14}
+            aria-hidden
+          />
+        ) : null}
+        <span className={styles.pipStatusLabel}>{pipStatusLabel}</span>
+      </span>
+    </div>
+  );
+
+  const interruptionBanner = !compactPip &&
+    !reconnecting &&
+    activeInterruption !== null && (
+      <div
+        className={styles.interruptionBanner}
+        data-testid="interruption-banner"
+        data-interruption-kind={activeInterruption.kind}
+        role="status"
+      >
+        <div
+          className={classNames(styles.interruptionBannerCard, {
+            [styles.interruptionBannerCritical]:
+              activeInterruption.kind === "unavailable",
+          })}
+        >
+          <span className={styles.interruptionBannerIcon} aria-hidden>
+            {activeInterruption.kind === "unavailable" ? (
+              <ErrorSolidIcon width={18} height={18} />
+            ) : (
+              <PauseSolidIcon width={18} height={18} />
+            )}
+          </span>
+          <span className={styles.interruptionBannerText}>
+            {activeInterruption.label}
+          </span>
+        </div>
+      </div>
+    );
 
   const Tile = useMemo(
     () =>
@@ -741,6 +889,7 @@ export const InCallView: FC<InCallViewProps> = ({
     <div
       className={classNames(styles.inRoom, {
         [styles.overflowing]: overflowing,
+        [styles.compactPip]: compactPip,
       })}
       ref={containerRef}
       // Which layout the call has settled on, for tests and for anyone
@@ -751,14 +900,15 @@ export const InCallView: FC<InCallViewProps> = ({
       onPointerOut={onPointerOut}
     >
       {header}
-      <MemberAudioRenderer members={remoteMembers} muted={muteAllAudio} />
+      <MemberAudioRenderer members={remoteMembers} muted={playbackMuted} />
       {renderContent()}
       <CallEventAudioRenderer vm={vm} muted={muteAllAudio} />
       <ReactionsAudioRenderer vm={vm} muted={muteAllAudio} />
       <RingingAudioRenderer vm={ringingVm} muted={muteAllAudio} />
-      {reconnectingToast}
+      {compactPip ? pipStatus : reconnectingToast}
       {screenShareToast}
       {earpieceOverlay}
+      {interruptionBanner}
       <ReactionsOverlay vm={vm} />
       {footer}
       {showModals && (

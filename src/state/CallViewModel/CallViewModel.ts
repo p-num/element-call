@@ -9,6 +9,8 @@ Please see LICENSE in the repository root for full details.
 import {
   type AudioCaptureSettings,
   type Behavior,
+  type CaptureRequest,
+  type CallInterruption,
   constant,
   type DisconnectReason,
   type EncryptionSystem,
@@ -90,6 +92,7 @@ import {
   type Alignment,
   type Layout,
   type LayoutMedia,
+  type PipPosition,
   type WindowMode,
 } from "../layout-types.ts";
 import {
@@ -116,6 +119,7 @@ import {
 } from "../LayoutSwitchViewModel.ts";
 import {
   createWrappedUserMedia,
+  remoteInterruption$,
   type WrappedUserMediaViewModel,
 } from "../media/WrappedUserMediaViewModel.ts";
 import { type ScreenShareViewModel } from "../media/ScreenShareViewModel.ts";
@@ -145,7 +149,7 @@ export function publishRequest(
   source: "microphone" | "camera",
   mediaDevices: MediaDevices,
   capture: CaptureSettings,
-): PublishRequest {
+): CaptureRequest {
   return source === "microphone"
     ? {
         source,
@@ -159,22 +163,34 @@ export function publishRequest(
       };
 }
 
-/** What the participation publishes at the join: the sources whose mute switch is on. */
-export function initialPublishRequests(
+export interface CaptureJoinPlan {
+  requests: PublishRequest[];
+  seeds: {
+    microphone: ReturnType<MuteStates["audio"]["captureJoinDecision"]>;
+    camera: ReturnType<MuteStates["video"]["captureJoinDecision"]>;
+  };
+}
+
+export function captureJoinPlan(
   muteStates: MuteStates,
   mediaDevices: MediaDevices,
   capture: CaptureSettings,
-): PublishRequest[] {
+): CaptureJoinPlan {
+  const seeds = {
+    microphone: muteStates.audio.captureJoinDecision(),
+    camera: muteStates.video.captureJoinDecision(),
+  };
   const requests: PublishRequest[] = [];
-  if (muteStates.audio.enabled$.value)
+  if (seeds.microphone.publish)
     requests.push(publishRequest("microphone", mediaDevices, capture));
-  if (muteStates.video.enabled$.value)
+  if (seeds.camera.publish)
     requests.push(publishRequest("camera", mediaDevices, capture));
-  return requests;
+  return { requests, seeds };
 }
 
 export interface CallViewModelOptions {
   encryptionSystem: EncryptionSystem;
+  captureJoin?: CaptureJoinPlan["seeds"];
   /**
    * How our tracks are captured and encoded; the browser's and LiveKit's
    * defaults otherwise.
@@ -275,12 +291,19 @@ interface LayoutScanState {
  * (Mocking this interface should allow building a full view in all states.)
  */
 export interface CallViewModel {
+  interruption$: Behavior<CallInterruption>;
+  remoteInterruption$?: Behavior<{
+    displayName: string;
+    interruption: CallInterruption;
+  } | null>;
   // lifecycle
   autoLeave$: Observable<AutoLeaveReason>;
   /**
    * View model for info relating to ringing, timing out, calling back, etc.
    */
   ringingVm$: Behavior<RingingMediaViewModel | null>;
+  /** Invitation event IDs that confirmed ringing on a peer device. */
+  remoteAlertEventIds$: Behavior<ReadonlySet<string>>;
   /**
    * Which visual element the ringing status should be shown in.
    */
@@ -481,7 +504,11 @@ export function createCallViewModel$(
     sentCallNotification$ = of(null),
   } = options;
 
-  const { capture = {}, videoProcessor$ = constant(undefined) } = options;
+  const {
+    capture = {},
+    videoProcessor$ = constant(undefined),
+    captureJoin,
+  } = options;
   const localTracks$ = scope.behavior<
     (LocalAudioMediaTrack | LocalVideoMediaTrack)[]
   >(
@@ -506,49 +533,74 @@ export function createCallViewModel$(
   ) as Behavior<LocalVideoMediaTrack | undefined>;
 
   const followMuteState = (
-    muteState: Pick<MuteStates["audio"], "setHandler" | "allowsEnabledTrack">,
+    bindingScope: ObservableScope,
+    muteState: Pick<MuteStates["audio"], "bindCapture" | "captureIntent$">,
     track$: Behavior<LocalMediaTrack | undefined>,
     source: "microphone" | "camera",
   ): void => {
-    muteState.setHandler(async (enabled) => {
-      const track = track$.value;
-      if (track !== undefined) return track.setEnabled(enabled);
-      if (!enabled) return false;
-      try {
-        await rtcParticipation.publish(
+    muteState.captureIntent$.pipe(bindingScope.bind()).subscribe((enabled) => {
+      rtcParticipation.setCaptureIntent(
+        publishRequest(source, mediaDevices, capture),
+        enabled,
+      );
+    });
+    const binding = muteState.bindCapture({
+      source,
+      initialTrack: track$.value,
+      seed: captureJoin?.[source],
+      publish: async () => {
+        const track = await rtcParticipation.publish(
           publishRequest(source, mediaDevices, capture),
         );
-        return true;
-      } catch (e) {
-        logger.error(`Failed to publish the ${source}`, e);
-        return false;
-      }
+        return { track, enabled: !track.muted$.value };
+      },
     });
-    track$.pipe(scope.bind()).subscribe((track) => {
-      if (track !== undefined && !muteState.allowsEnabledTrack)
-        track.setEnabled(false).catch((e) => {
-          logger.error(`Failed to mute the ${source}`, e);
-        });
-    });
+    rtcParticipation.interruption$
+      .pipe(bindingScope.bind())
+      .subscribe((state) => {
+        if (state.kind === "unavailable" && state.sources?.includes(source))
+          binding.captureAvailable(false);
+        else if (
+          state.kind === "normal" ||
+          ((state.kind === "resuming" || state.kind === "unavailable") &&
+            state.ready?.includes(source))
+        )
+          binding.captureAvailable(true);
+      });
+    track$
+      .pipe(bindingScope.bind())
+      .subscribe((track) => binding.trackChanged(track));
+    bindingScope.onEnd(() => binding.dispose());
   };
-  followMuteState(muteStates.audio, microphone$, "microphone");
-  followMuteState(muteStates.video, camera$, "camera");
-  scope.onEnd(() => {
-    muteStates.audio.unsetHandler();
-    muteStates.video.unsetHandler();
-  });
+  followMuteState(scope, muteStates.audio, microphone$, "microphone");
+  followMuteState(scope, muteStates.video, camera$, "camera");
 
   // The device the user picked follows onto the track as it is made and as the
-  // choice changes; the SDK does not watch the settings itself
+  // choice changes; the SDK does not watch the settings itself. Skip while
+  // interrupted or resuming so Bluetooth/AirPods devicechange events cannot
+  // cancel pendingRecovery or kill its delayed retry timer, then re-apply once
+  // interruption$ returns to normal (or this source is ready).
   const followDevice = (
     track$: Behavior<LocalMediaTrack | undefined>,
     device: MediaDevice<unknown, { id: string }>,
     source: "microphone" | "camera",
   ): void => {
-    combineLatest([track$, device.selected$])
+    combineLatest([
+      track$,
+      device.selected$,
+      rtcParticipation.interruption$.pipe(
+        map(
+          (state) =>
+            state.kind === "normal" ||
+            (state.kind === "unavailable" &&
+              state.ready?.includes(source) === true),
+        ),
+        distinctUntilChanged(),
+      ),
+    ])
       .pipe(scope.bind())
-      .subscribe(([track, selected]) => {
-        if (track === undefined || selected === undefined) return;
+      .subscribe(([track, selected, canSwitch]) => {
+        if (!canSwitch || track === undefined || selected === undefined) return;
         track.setDevice(selected.id).catch((e) => {
           logger.error(`Failed to switch the ${source} device`, e);
         });
@@ -663,19 +715,25 @@ export function createCallViewModel$(
             // tells apart
             for (let dup = 0; dup < 1 + duplicateTiles; dup++) {
               yield {
-                keys: [dup, mediaId, member.memberId],
+                keys: [dup, mediaId, member.memberId, member.legacyJoinId],
                 data: member,
               };
             }
           }
         },
-        (scope, member$, dup, mediaId, _memberId) => {
+        (scope, member$, dup, mediaId, _memberId, _legacyJoinId) => {
           const member = member$.value;
           return createWrappedUserMedia(scope, {
             id: `${mediaId}:${dup}`,
             userId: member.userId,
             rtcBackendIdentity: member.rtcBackendIdentity,
             member,
+            // Never render local hold/interruption badges on our own tile — peer
+            // hold badges belong on the interrupted participant's remote tile
+            // (matching native iOS/Android). Local recovery banners stay in InCallView.
+            interruption$: member.local
+              ? constant<CallInterruption>({ kind: "normal" })
+              : remoteInterruption$(scope, member$, reconnecting$),
             encryptionSystem: options.encryptionSystem,
             transport$: scope.behavior(
               member.transport$.pipe(map((transport) => transport?.raw)),
@@ -696,18 +754,50 @@ export function createCallViewModel$(
     ),
   );
 
+  const remoteAlertEventIds$ = scope.behavior<ReadonlySet<string>>(
+    (hostBridge.remoteAlert$ ?? NEVER).pipe(
+      scan((seen, request) => {
+        // Always acknowledge host alerts (including stale, duplicate, or wrong-room
+        // requests) so the widget transport never hangs.
+        request.reply();
+        const roomId = request.data?.room_id;
+        const eventId = request.data?.event_id;
+        if (
+          roomId !== matrixRoom.roomId ||
+          typeof eventId !== "string" ||
+          eventId.length === 0 ||
+          seen.has(eventId)
+        ) {
+          return seen;
+        }
+        const next = new Set(seen);
+        if (next.size >= 16) {
+          const oldest = next.values().next().value;
+          if (oldest !== undefined) next.delete(oldest);
+        }
+        next.add(eventId);
+        return next;
+      }, new Set<string>()),
+      distinctUntilChanged(),
+    ),
+    new Set<string>(),
+  );
+
   const ringingMedia$ = scope.behavior<RingingMediaViewModel | null>(
     ringAttempts$.pipe(
-      switchMap(({ intent, recipient, outcome$ }) =>
+      switchMap(({ invitationId, intent, recipient, outcome$ }) =>
         outcome$.pipe(
           startWith("ringing" as const),
           generateItems(
             "CallViewModel ringingMedia$",
             function* (pickupState) {
               if (pickupState !== "accept")
-                yield { keys: [intent, recipient], data: pickupState };
+                yield {
+                  keys: [invitationId, intent, recipient],
+                  data: pickupState,
+                };
             },
-            (scope, pickupState$, intent, userId) => {
+            (scope, pickupState$, invitationId, intent, userId) => {
               const member$ = matrixRoomMembers$.pipe(
                 map((members) => members.find((m) => m.userId === userId)),
               );
@@ -721,6 +811,15 @@ export function createCallViewModel$(
                   member$.pipe(map((m) => m?.getMxcAvatarUrl())),
                 ),
                 pickupState$,
+                remoteAlert$: scope.behavior(
+                  combineLatest([pickupState$, remoteAlertEventIds$]).pipe(
+                    map(
+                      ([pickupState, alertIds]) =>
+                        pickupState === "ringing" && alertIds.has(invitationId),
+                    ),
+                    distinctUntilChanged(),
+                  ),
+                ),
                 intent,
               });
             },
@@ -992,6 +1091,26 @@ export function createCallViewModel$(
       window.controls.onPipMediaOrientationUpdate?.(orientation);
     });
 
+  const oneOnOneSwapped$ = new BehaviorSubject<boolean>(false);
+  const toggleOneOnOneSwap = (): void => {
+    const oneOnOne = oneOnOneLayoutMedia$.value;
+    if (oneOnOne === null || oneOnOne.remote.type === "ringing") return;
+    if (windowMode$.value !== "normal" && !localVideoEnabled$.value) return;
+    oneOnOneSwapped$.next(!oneOnOneSwapped$.value);
+  };
+  combineLatest([oneOnOneLayoutMedia$, localVideoEnabled$, windowMode$])
+    .pipe(scope.bind())
+    .subscribe(([oneOnOne, localVideoEnabled, windowMode]) => {
+      if (
+        oneOnOneSwapped$.value &&
+        (oneOnOne === null ||
+          oneOnOne.remote.type === "ringing" ||
+          (windowMode !== "normal" && !localVideoEnabled))
+      ) {
+        oneOnOneSwapped$.next(false);
+      }
+    });
+
   /**
    * The media to be used to produce a layout.
    */
@@ -1011,6 +1130,7 @@ export function createCallViewModel$(
       layoutSwitchVm.layout$,
       spotlightExpanded$,
       oneOnOneLayoutMedia$,
+      oneOnOneSwapped$,
       localVideoEnabled$,
       spotlightAndPip$,
       grid$,
@@ -1021,6 +1141,7 @@ export function createCallViewModel$(
           layoutMode: layoutSwitchVm.layout$.value,
           spotlightExpanded: spotlightExpanded$.value,
           oneOnOne: oneOnOneLayoutMedia$.value,
+          oneOnOneSwapped: oneOnOneSwapped$.value,
           localVideoEnabled: localVideoEnabled$.value,
           ...spotlightAndPip$.value,
           grid: grid$.value,
@@ -1232,18 +1353,18 @@ export function createCallViewModel$(
     showFooter$.pipe(map((showFooter) => (showFooter ? "lg" : "sm"))),
   );
   /**
-   * The alignment of the small picture-in-picture tile, if present, when in portrait.
+   * The normalized position of the small picture-in-picture tile, if present, when in portrait.
    */
-  const portraitPipAlignment$ = new BehaviorSubject<Alignment>({
-    inline: "end",
-    block: "end",
+  const portraitPipPosition$ = new BehaviorSubject<PipPosition>({
+    xRatio: 1,
+    yRatio: 1,
   });
   /**
-   * The alignment of the small picture-in-picture tile, if present, when in landscape.
+   * The normalized position of the small picture-in-picture tile, if present, when in landscape.
    */
-  const landscapePipAlignment$ = new BehaviorSubject<Alignment>({
-    inline: "end",
-    block: "start",
+  const landscapePipPosition$ = new BehaviorSubject<PipPosition>({
+    xRatio: 1,
+    yRatio: 1,
   });
 
   // There is a cyclical dependency here: the layout algorithms want to know
@@ -1284,27 +1405,34 @@ export function createCallViewModel$(
             case "spotlight-expanded":
               [layout, newTiles] = spotlightExpandedLayout(
                 media,
-                landscapePipAlignment$,
+                landscapePipPosition$,
                 prevTiles,
               );
               break;
-            case "one-on-one-desktop":
+            case "one-on-one-desktop": {
+              const canSwap = media.pip.type !== "ringing";
               [layout, newTiles] = oneOnOneDesktopLayout(
                 media,
-                landscapePipAlignment$,
+                landscapePipPosition$,
+                canSwap ? toggleOneOnOneSwap : undefined,
                 prevTiles,
               );
               pip = layout.pip;
               break;
-            case "one-on-one-mobile":
+            }
+            case "one-on-one-mobile": {
+              const canSwap =
+                media.pip !== undefined && media.spotlight.type !== "ringing";
               [layout, newTiles] = oneOnOneMobileLayout(
                 media,
                 portraitPipSize$,
-                portraitPipAlignment$,
+                portraitPipPosition$,
+                canSwap ? toggleOneOnOneSwap : undefined,
                 prevTiles,
               );
               pip = layout.pip;
               break;
+            }
             case "pip":
               [layout, newTiles] = pipLayout(media, prevTiles);
               break;
@@ -1527,9 +1655,37 @@ export function createCallViewModel$(
     }
   });
 
+  const peerInterruptionBanner$ = scope.behavior<{
+    displayName: string;
+    interruption: CallInterruption;
+  } | null>(
+    combineLatest([reconnecting$, rtcParticipation.remoteMembers$]).pipe(
+      switchMap(([reconnecting, members]) => {
+        if (reconnecting || members.length === 0) return of(null);
+        return combineLatest(
+          members.map((member) =>
+            combineLatest([
+              member.displayName$,
+              member.interruption$ ?? constant(null),
+            ]).pipe(
+              map(([displayName, status]) =>
+                status && status.kind !== "normal"
+                  ? { displayName, interruption: status }
+                  : null,
+              ),
+            ),
+          ),
+        ).pipe(map((entries) => entries.find((e) => e !== null) ?? null));
+      }),
+    ),
+  );
+
   return {
+    interruption$: rtcParticipation.interruption$,
+    remoteInterruption$: peerInterruptionBanner$,
     autoLeave$: autoLeave$,
     ringingVm$: ringingMedia$,
+    remoteAlertEventIds$,
     ringingStatusLocation: header === HeaderStyle.AppBar ? "app_bar" : "tile",
     leave$: leave$,
     hangup: (): void => userHangup$.next(),

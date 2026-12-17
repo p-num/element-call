@@ -42,6 +42,29 @@ function mockTransport(): {
 }
 
 describe("createWidgetHostBridge", () => {
+  test("forwards remote call alert widget actions and replies with an empty payload", () => {
+    const transport = mockTransport();
+    const widget = mockWidget({ transport } as unknown as Partial<WidgetApi>);
+    const bridge = createWidgetHostBridge(widget);
+    const received: unknown[] = [];
+    const sub = bridge.remoteAlert$!.subscribe((req) => {
+      received.push(req.data);
+      req.reply();
+    });
+    const detail = {
+      action: ElementWidgetActions.RemoteCallAlert,
+      data: { room_id: "!room:example.org", event_id: "$notif1" },
+    };
+    widget.lazyActions.emit(
+      ElementWidgetActions.RemoteCallAlert,
+      new CustomEvent(ElementWidgetActions.RemoteCallAlert, { detail }),
+    );
+    expect(received).toEqual([
+      { room_id: "!room:example.org", event_id: "$notif1" },
+    ]);
+    expect(transport.reply).toHaveBeenCalledWith(detail, {});
+    sub.unsubscribe();
+  });
   test("keeps unsupported host telemetry rejection visible to the negotiated caller", async () => {
     const transport = mockTransport();
     const unsupported = new Error("unsupported custom action");
@@ -156,6 +179,39 @@ describe("createWidgetHostBridge", () => {
     } as never);
     expect(transport.send).toHaveBeenCalledTimes(4);
     expect(JSON.stringify(transport.send.mock.calls)).not.toContain("secret");
+  });
+
+  test("accepts native attribution from the lifecycle reply and drops response extras", async () => {
+    const transport = mockTransport();
+    const hostAttemptId = "abcdef01-1234-4234-8234-123456789abc";
+    const report = {
+      phase: "firstRemoteAudio" as const,
+      componentAttemptId: "12345678-1234-4234-8234-123456789abc",
+    };
+    transport.send
+      .mockResolvedValueOnce({
+        hostAttemptId,
+        hostPlatform: "ios",
+        hostAppVersion: "1.3.20",
+        hostAppBuild: "86",
+        roomId: "private-room",
+      })
+      .mockResolvedValueOnce({
+        hostAttemptId,
+        hostPlatform: "ios",
+        hostAppVersion: "1.3.20",
+        hostAppBuild: "private-build",
+      });
+    const bridge = createWidgetHostBridge(
+      mockWidget({ transport } as unknown as Partial<WidgetApi>),
+    );
+    expect(await bridge.notifyCallTelemetry!(report)).toEqual({
+      hostAttemptId,
+      host: { platform: "ios", version: "1.3.20", build: "86" },
+    });
+    expect(await bridge.notifyCallTelemetry!(report)).toEqual({
+      hostAttemptId,
+    });
   });
 
   describe("telling the host what Element Call is doing", () => {

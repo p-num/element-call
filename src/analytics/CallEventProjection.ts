@@ -38,6 +38,7 @@ const endReasons = [
   "empty",
   "slotClosed",
   "connectionLost",
+  "unknown",
 ];
 const coreFields: Fields = {
   callImplementation: oneOf("embedded"),
@@ -48,6 +49,13 @@ const coreFields: Fields = {
   attemptId: uuid,
   callKind: oneOf("dm", "group"),
 };
+const hostAppVersion = (value: unknown): boolean =>
+  typeof value === "string" &&
+  (value === "unknown" || /^\d{1,8}(?:\.\d{1,8}){1,3}$/.test(value));
+const hostAppBuild = (value: unknown): boolean =>
+  typeof value === "string" &&
+  (value === "unknown" || /^\d{1,18}$/.test(value));
+
 const supplementaryFields: Fields = {
   schemaVersion: (value) => value === 1,
   eventSource: oneOf("component"),
@@ -119,6 +127,8 @@ const callEventFields = new Map<
         phase: oneOf(
           "initiation",
           "ringing",
+          "firstRemoteAudio",
+          "firstRemoteVideo",
           "connected",
           "disconnected",
           "reconnected",
@@ -150,15 +160,20 @@ const callEventFields = new Map<
     {
       required: {
         ...supplementaryFields,
-        correlationKind: oneOf("binding", "edgeAndAlias"),
-        canonicalRoot: digest,
+        callPlatform: oneOf("web", "ios", "android"),
+        hostAppVersion,
+        hostAppBuild,
+        correlationKind: oneOf("binding", "edgeAndAlias", "invitation"),
       },
       optional: {
         sessionId: digest,
+        canonicalRoot: digest,
         participationId: digest,
         participantA: digest,
         participantB: digest,
         previousRoot: digest,
+        invitationId: digest,
+        invitationRole: oneOf("sent", "received"),
       },
     },
   ],
@@ -210,11 +225,28 @@ function hasRequiredContext(
 ): boolean {
   if (eventName === "CallFailure" && properties.phase === "joining")
     return properties.stage !== undefined && properties.step !== undefined;
-  if (eventName === "CallCorrelation")
+  if (eventName === "CallCorrelation") {
+    const nativeHost =
+      properties.callPlatform === "ios" ||
+      properties.callPlatform === "android";
+    const unknownHost =
+      properties.hostAppVersion === "unknown" &&
+      properties.hostAppBuild === "unknown";
+    const knownHost =
+      properties.hostAppVersion !== "unknown" &&
+      properties.hostAppBuild !== "unknown";
+    if (nativeHost ? !knownHost : !unknownHost) return false;
+    if (properties.correlationKind === "invitation")
+      return (
+        properties.invitationId !== undefined &&
+        properties.invitationRole !== undefined
+      );
+    if (properties.canonicalRoot === undefined) return false;
     return properties.correlationKind === "binding"
       ? properties.participationId !== undefined
       : properties.participantA !== undefined &&
           properties.participantB !== undefined &&
           properties.previousRoot !== undefined;
+  }
   return true;
 }

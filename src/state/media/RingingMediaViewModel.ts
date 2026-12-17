@@ -7,7 +7,7 @@ Please see LICENSE in the repository root for full details.
 
 import { type RTCCallIntent } from "matrix-js-sdk/lib/matrixrtc";
 
-import { type Behavior } from "../Behavior";
+import { constant, type Behavior } from "../Behavior";
 import {
   type BaseMediaInputs,
   type BaseMediaViewModel,
@@ -21,16 +21,19 @@ import {
 export interface RingingMediaViewModel extends BaseMediaViewModel {
   type: "ringing";
   pickupState$: Behavior<"ringing" | "timeout" | "decline">;
-  intent: RTCCallIntent;
+  remoteAlert$: Behavior<boolean>;
+  intent: RTCCallIntent | undefined;
 }
 
 export interface RingingMediaInputs extends BaseMediaInputs {
   pickupState$: Behavior<"ringing" | "timeout" | "decline">;
-  intent: RTCCallIntent;
+  remoteAlert$?: Behavior<boolean>;
+  intent: RTCCallIntent | undefined;
 }
 
 export function createRingingMedia({
   pickupState$,
+  remoteAlert$ = constant(false),
   intent,
   ...inputs
 }: RingingMediaInputs): RingingMediaViewModel {
@@ -38,6 +41,7 @@ export function createRingingMedia({
     ...createBaseMedia(inputs),
     type: "ringing",
     pickupState$,
+    remoteAlert$,
     intent,
   };
 }

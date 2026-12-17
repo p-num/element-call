@@ -50,10 +50,11 @@ const ActiveRingingAudioRenderer: FC<ActiveRingingAudioRendererProps> = ({
   audio,
 }) => {
   const pickupState = useBehavior(vm.pickupState$);
+  const remoteAlert = useBehavior(vm.remoteAlert$);
 
-  // While ringing, loop the ringtone
+  // While ringing, loop the ringtone only after remote alert confirms ringing
   useEffect((): void | (() => void) => {
-    if (pickupState === "ringing" && audio) {
+    if (pickupState === "ringing" && remoteAlert && audio) {
       const endSound = audio.playSoundLooping(
         "ringtone",
         audio.soundDuration["ringtone"] ?? 1,
@@ -64,7 +65,7 @@ const ActiveRingingAudioRenderer: FC<ActiveRingingAudioRendererProps> = ({
         });
       };
     }
-  }, [pickupState, audio]);
+  }, [pickupState, remoteAlert, audio]);
 
   return null;
 };

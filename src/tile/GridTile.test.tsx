@@ -115,40 +115,59 @@ test("GridTile displays local media", async () => {
   screen.getByText("Alice");
 });
 
-test("GridTile displays ringing media", async () => {
-  const pickupState$ = new BehaviorSubject<
-    RingingMediaViewModel["pickupState$"]["value"]
-  >("ringing");
-  const vm = createRingingMedia({
-    pickupState$,
-    id: "test",
+test.each([
+  {
     intent: "audio",
-    userId: "@alice:example.org",
-    displayName$: constant("Alice"),
-    mxcAvatarUrl$: constant(undefined),
-  });
+    callingLabel: "Voice call · Calling…",
+    ringingLabel: "Voice call · Ringing…",
+  },
+  {
+    intent: undefined,
+    callingLabel: "Call · Calling…",
+    ringingLabel: "Call · Ringing…",
+  },
+] as const)(
+  "GridTile displays $callingLabel then $ringingLabel",
+  async ({ intent, callingLabel, ringingLabel }) => {
+    const pickupState$ = new BehaviorSubject<
+      RingingMediaViewModel["pickupState$"]["value"]
+    >("ringing");
+    const remoteAlert$ = new BehaviorSubject(false);
+    const vm = createRingingMedia({
+      pickupState$,
+      remoteAlert$,
+      id: "test",
+      intent,
+      userId: "@alice:example.org",
+      displayName$: constant("Alice"),
+      mxcAvatarUrl$: constant(undefined),
+    });
 
-  const { container } = render(
-    <ReactionsSenderProvider vm={callVm} rtcSession={fakeRtcSession}>
-      <GridTile
-        vm={new GridTileViewModel(constant(vm))}
-        onOpenProfile={() => {}}
-        targetWidth={300}
-        targetHeight={200}
-        showSpeakingIndicators
-        showNameTags
-        showRingingStatus
-        showOutline
-        focusable
-      />
-    </ReactionsSenderProvider>,
-  );
-  expect(await axe(container)).toHaveNoViolations();
-  // Name and status should be visible
-  screen.getByText("Alice");
-  screen.getByText("Calling…");
+    const { container } = render(
+      <ReactionsSenderProvider vm={callVm} rtcSession={fakeRtcSession}>
+        <GridTile
+          vm={new GridTileViewModel(constant(vm))}
+          onOpenProfile={() => {}}
+          targetWidth={300}
+          targetHeight={200}
+          showSpeakingIndicators
+          showNameTags
+          showRingingStatus
+          showOutline
+          focusable
+        />
+      </ReactionsSenderProvider>,
+    );
+    expect(await axe(container)).toHaveNoViolations();
+    // Name and status should be visible
+    screen.getByText("Alice");
+    screen.getByText(callingLabel);
 
-  // Alice declines the call
-  act(() => pickupState$.next("decline"));
-  screen.getByText("Call ended");
-});
+    act(() => remoteAlert$.next(true));
+    screen.getByText(ringingLabel);
+
+    // Alice declines the call
+    act(() => pickupState$.next("decline"));
+    screen.getByText("Call ended");
+  },
+);

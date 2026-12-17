@@ -7,6 +7,9 @@ Please see LICENSE in the repository root for full details.
 
 .tile.draggable {
   cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   --draggable-shadow: var(--big-drop-shadow);
 }
 

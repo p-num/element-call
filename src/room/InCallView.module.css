@@ -31,6 +31,124 @@ spotlight tile is maximised and displaying video, apply a gradient background. *
   );
 }
 
+/* The system's floating window is usually shorter than the page gradient's
+breakpoint, so give an avatar a soft spotlight to sit in rather than a flat box. */
+.compactPip {
+  background: radial-gradient(
+    120% 85% at 50% 40%,
+    var(--cpd-color-bg-subtle-secondary) 0%,
+    var(--cpd-color-bg-canvas-default) 75%
+  );
+}
+
+/* The window's single status line replaces the tile's own corner text, and
+nothing in the window can be tapped, so the tile's buttons go too. */
+.compactPip [data-tile-status],
+.compactPip [data-tile-controls] {
+  display: none;
+}
+
+.pipStatus {
+  position: absolute;
+  z-index: var(--call-view-header-footer-layer);
+  inset-inline: var(--cpd-space-2x);
+  inset-block-end: calc(env(safe-area-inset-bottom) + var(--cpd-space-2x));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pipStatus.aboveNameTag {
+  inset-block-end: calc(env(safe-area-inset-bottom) + var(--cpd-space-10x));
+}
+
+.pipStatus > span {
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  padding-block: var(--cpd-space-1x);
+  padding-inline: var(--cpd-space-3x);
+  border-radius: var(--cpd-radius-pill-effect);
+  /* Over video, which is not a themed surface: white on a dark scrim either way */
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #fff;
+  font: var(--cpd-font-body-xs-semibold);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pipStatusHold > span {
+  border: 1.5px solid #f59e0b;
+}
+
+.pipStatusIcon {
+  flex-shrink: 0;
+  color: #fbbf24;
+}
+
+.pipStatusLabel {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Always floats above tiles, EarpieceOverlay (z-index: 1), and call footer (z-index: 2)
+so hold/interruption status is unmistakable on both voice (earpiece) and video calls. */
+.interruptionBanner {
+  position: fixed;
+  z-index: calc(var(--call-view-header-footer-layer) + 1);
+  inset-inline: var(--cpd-space-4x);
+  inset-block-end: calc(env(safe-area-inset-bottom) + 96px);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.interruptionBannerCard {
+  max-inline-size: min(440px, 100%);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 10px;
+  padding-inline: 14px 16px;
+  border-radius: 18px;
+  background: rgba(20, 24, 31, 0.94);
+  border: 1.5px solid #f59e0b;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  color: #fff;
+}
+
+.interruptionBannerCritical {
+  border-color: #ef4444;
+}
+
+.interruptionBannerIcon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.interruptionBannerCritical .interruptionBannerIcon {
+  background: rgba(239, 68, 68, 0.22);
+  color: #f87171;
+}
+
+.interruptionBannerText {
+  font: var(--cpd-font-body-md-semibold);
+  line-height: 1.3;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
 .header {
   position: sticky;
   flex-shrink: 0;

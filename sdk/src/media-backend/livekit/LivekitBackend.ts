@@ -5,6 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
+import { type Room as LivekitRoom, RoomEvent } from "livekit-client";
 import { type MatrixClient } from "matrix-js-sdk";
 import { type Logger } from "matrix-js-sdk/lib/logger";
 import {
@@ -26,8 +27,8 @@ import {
 import { type ResolvedTransport, type RTCMember } from "../../api";
 import { type MediaQuality } from "../../config";
 import { MatrixRTCError } from "../../errors";
-import { type MemberMedia } from "../../media-api";
-import { type Behavior } from "../../reactive/Behavior";
+import { type CallInterruption, type MemberMedia } from "../../media-api";
+import { type Behavior, constant } from "../../reactive/Behavior";
 import {
   Epoch,
   type ObservableScope,
@@ -65,6 +66,7 @@ import {
   participantSourcesEqual,
 } from "./LivekitMemberMedia";
 import { createLivekitLocalMedia } from "./LocalMedia";
+import { followInterruptionAttributes } from "./InterruptionAttributes";
 
 export interface LivekitBackendOptions {
   /**
@@ -92,6 +94,8 @@ export function createLivekitBackend(
     roomId,
     slotId,
     ownMembershipIdentity,
+    ownMembership$,
+    interrupted$,
     publish,
     encryptionSystem,
     mediaKeys$,
@@ -136,11 +140,30 @@ export function createLivekitBackend(
     scope,
     connectionMap$,
     localTransport$,
+    interrupted$,
     publish,
     audioOutputDeviceId$,
     encryptionSystem,
     logger,
   });
+
+  observeAudioPlaybackRecovery(
+    scope,
+    connectionMap$,
+    localMedia_.interruption$,
+    logger,
+  );
+
+  const peerInterruptionStatus$ =
+    interrupted$ === undefined
+      ? undefined
+      : followInterruptionAttributes({
+          scope,
+          connection$: localMedia_.connection$,
+          membership$: ownMembership$ ?? constant(null),
+          interruption$: localMedia_.interruption$,
+          logger,
+        });
 
   // Probed once: the answer cannot change within a session
   const homeserverSupportsDelegation = supportsDelegation(
@@ -259,7 +282,13 @@ export function createLivekitBackend(
           `${member.rtcBackendIdentity}: LiveKit participant missing on ${transportString}`,
         );
     });
-    return createLivekitMemberMedia(memberScope, source$, encryptionSystem);
+    return createLivekitMemberMedia(
+      memberScope,
+      source$,
+      encryptionSystem,
+      member,
+      logger,
+    );
   };
 
   const connections$ = scope.behavior<BackendConnection[]>(
@@ -280,6 +309,7 @@ export function createLivekitBackend(
 
   return {
     transportType: "livekit",
+    peerInterruptionStatus$,
     prepareLocalTransport,
     delegateDelayedLeave: delegateLeave,
     local: localMedia_,
@@ -289,6 +319,113 @@ export function createLivekitBackend(
     sendData,
     data$,
   };
+}
+
+/**
+ * Retries remote audio playback via `room.startAudio()` when LiveKit reports
+ * blocked playback (`RoomEvent.AudioPlaybackStatusChanged`) outside an active
+ * interruption or when interruption recovery finishes while `!room.canPlaybackAudio`.
+ */
+function observeAudioPlaybackRecovery(
+  scope: ObservableScope,
+  connectionMap$: Behavior<Epoch<ConnectionMap>>,
+  interruption$: Behavior<CallInterruption>,
+  logger: Logger,
+): void {
+  const log = logger.getChild("[AudioPlayback]");
+  const isBlockedPhase = (kind: CallInterruption["kind"]): boolean =>
+    kind === "interrupted" || kind === "resuming";
+  type RoomState = {
+    onStatusChanged: (canPlayback: boolean) => void;
+    retriedBlocked: boolean;
+  };
+  const tracked = new Map<LivekitRoom, RoomState>();
+
+  const retryPlayback = (
+    room: LivekitRoom,
+    state: RoomState,
+    force = false,
+  ): void => {
+    if (
+      isBlockedPhase(interruption$.value.kind) ||
+      (!force && room.canPlaybackAudio !== false) ||
+      typeof room.startAudio !== "function" ||
+      state.retriedBlocked
+    )
+      return;
+    state.retriedBlocked = true;
+    void room.startAudio().catch((error: unknown) => {
+      log.warn("Could not resume remote audio playback", error);
+    });
+    // Also restore volume/playback on any attached remote <audio> elements that
+    // WebKit left ducked or paused after a competing VoIP call (e.g. WhatsApp)
+    // without flipping `room.canPlaybackAudio` to false.
+    if (force && room.remoteParticipants) {
+      for (const participant of room.remoteParticipants.values()) {
+        for (const pub of participant.audioTrackPublications?.values?.() ?? []) {
+          const elements = pub.track?.attachedElements ?? [];
+          for (const el of elements) {
+            if (el instanceof HTMLAudioElement && !el.muted) {
+              if (el.volume > 0 && el.volume < 1) el.volume = 1;
+              if (el.paused) {
+                void el.play().catch(() => {});
+              }
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const untrack = (room: LivekitRoom): void => {
+    const state = tracked.get(room);
+    if (!state) return;
+    room.off(RoomEvent.AudioPlaybackStatusChanged, state.onStatusChanged);
+    tracked.delete(room);
+  };
+
+  const track = (room: LivekitRoom): void => {
+    if (tracked.has(room)) return;
+    const state: RoomState = {
+      retriedBlocked: false,
+      onStatusChanged: (canPlayback: boolean) => {
+        if (canPlayback) {
+          state.retriedBlocked = false;
+          return;
+        }
+        retryPlayback(room, state);
+      },
+    };
+    tracked.set(room, state);
+    room.on(RoomEvent.AudioPlaybackStatusChanged, state.onStatusChanged);
+  };
+
+  connectionMap$.pipe(scope.bind()).subscribe(({ value: connections }) => {
+    const current = new Set(
+      connections.getConnections().map((connection) => connection.livekitRoom),
+    );
+    for (const room of tracked.keys()) if (!current.has(room)) untrack(room);
+    for (const room of current) track(room);
+  });
+
+  let previousKind = interruption$.value.kind;
+  interruption$.pipe(scope.bind()).subscribe((state) => {
+    const leftBlocked =
+      isBlockedPhase(previousKind) && !isBlockedPhase(state.kind);
+    const recoveredToNormal =
+      previousKind !== "normal" && state.kind === "normal";
+    if (leftBlocked || recoveredToNormal) {
+      for (const [room, roomState] of tracked) {
+        roomState.retriedBlocked = false;
+        retryPlayback(room, roomState, true);
+      }
+    }
+    previousKind = state.kind;
+  });
+
+  scope.onEnd(() => {
+    for (const room of tracked.keys()) untrack(room);
+  });
 }
 
 /** Resolves once the connection holds its token; rejects with its error otherwise. */
