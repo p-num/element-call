@@ -78,7 +78,7 @@ import {
   type RTCSlotOptions,
   constant,
 } from "@element-hq/matrixrtc-sdk";
-import { map } from "rxjs";
+import { firstValueFrom, map, mergeMap, Subject, take } from "rxjs";
 import {
   advancedCamera,
   advancedScreenShare,
@@ -130,7 +130,11 @@ import {
   createCallTelemetry,
   observeCallTelemetry,
 } from "../state/CallTelemetry";
-import { observeCallOutcome } from "../state/CallViewModel/observeCallOutcome";
+import { type CallLeaveReason } from "../state/CallViewModel/CallOutcome";
+import {
+  type CallExit,
+  observeCallOutcome,
+} from "../state/CallViewModel/observeCallOutcome";
 
 declare module "react" {
   interface CSSProperties {
@@ -221,6 +225,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       }
     });
 
+    const exitReason$ = new Subject<CallLeaveReason>();
     const vm = createCallViewModel$(
       scope,
       rtcParticipation,
@@ -236,6 +241,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
           trackProcessorState$.pipe(map((state) => state.processor)),
         ),
         hostBridge,
+        requestHangupHistory: async () => (await requestExit("user")).history,
         autoLeaveWhenOthersLeft,
         waitForCallPickup: waitForCallPickup && sendNotificationType === "ring",
         sentCallNotification$,
@@ -261,7 +267,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       scope,
       client: props.client,
       room: props.matrixRoom,
-      leave$: vm.leave$,
+      leave$: exitReason$,
       sentCallNotification$,
       remoteMembers$: vm.remoteMembers$,
       remoteAlertEventIds$: vm.remoteAlertEventIds$,
@@ -271,18 +277,27 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
       callKind,
     });
 
-    leaveWithOutcome$.pipe(scope.bind()).subscribe(({ reason, history }) => {
-      telemetry.end(
-        reason === "timeout"
-          ? "unanswered"
-          : reason === "decline"
-            ? "declined"
-            : reason === "allOthersLeft"
-              ? "othersLeft"
-              : "left",
-      );
-      onLeft(reason, history);
-    });
+    // A confirmed host leave requests history before it permits the view to close.
+    async function requestExit(reason: CallLeaveReason): Promise<CallExit> {
+      const exit = firstValueFrom(leaveWithOutcome$);
+      exitReason$.next(reason);
+      return exit;
+    }
+
+    vm.leave$
+      .pipe(take(1), mergeMap(requestExit), scope.bind())
+      .subscribe(({ reason, history }) => {
+        telemetry.end(
+          reason === "timeout"
+            ? "unanswered"
+            : reason === "decline"
+              ? "declined"
+              : reason === "allOthersLeft"
+                ? "othersLeft"
+                : "left",
+        );
+        onLeft(reason, history);
+      });
 
     return (): void => {
       scope.end();

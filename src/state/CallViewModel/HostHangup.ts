@@ -12,15 +12,26 @@ import {
   type HangupRequest,
   type HostRequest,
 } from "../../HostBridge";
+import { waitForCallCleanup } from "./CallCleanup";
 
 /** Keep the host transport open until this request has its departure result. */
 export async function handleHostHangup(
   request: HostRequest<HangupRequest, HangupReply | void>,
   participation: Pick<RTCParticipation, "leave">,
+  requestHistory?: () => Promise<unknown>,
 ): Promise<void> {
   if (request.data?.wait_for_leave !== true) {
     request.reply();
     return;
   }
-  request.reply({ left: await participation.leave() });
+  let left = false;
+  try {
+    left = await participation.leave();
+  } catch {
+    // A failed leave must not authorize the host to switch calls.
+  }
+  if (requestHistory) {
+    await waitForCallCleanup([], 0, Promise.resolve().then(requestHistory));
+  }
+  request.reply({ left });
 }
