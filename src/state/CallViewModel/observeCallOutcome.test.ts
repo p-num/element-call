@@ -53,6 +53,89 @@ afterEach(() => {
 });
 
 describe("observeCallOutcome", () => {
+  it("leaves once while the history send is still pending", () => {
+    const scope = testScope();
+    const leave$ = new Subject<"user" | "timeout">();
+    const sendEvent = vi.fn(async () => new Promise<never>(() => {}));
+    const onLeft = vi.fn();
+    const sentCallNotification$ = new BehaviorSubject(
+      mockNotification("$first"),
+    );
+    const reasons = observeCallOutcome({
+      scope,
+      client: { sendEvent },
+      room: {
+        roomId: "!dm:example.org",
+        getLiveTimeline: () => ({ getEvents: () => [] }),
+      },
+      leave$,
+      sentCallNotification$,
+      remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
+      localUserId: "@me:example.org",
+      callKind: "outgoing",
+    });
+    reasons.subscribe(onLeft);
+    reasons.subscribe();
+    sentCallNotification$.next(mockNotification("$redial"));
+    leave$.next("user");
+    leave$.next("timeout");
+
+    expect(onLeft.mock.calls).toEqual([["user"]]);
+    expect(sendEvent).toHaveBeenCalledExactlyOnceWith(
+      "!dm:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      expect.objectContaining({
+        "m.relates_to": expect.objectContaining({ event_id: "$first" }),
+      }),
+    );
+    scope.end();
+  });
+
+  it.each([
+    { original: true, peer: "@alice:example.org", sends: true },
+    { original: true, peer: "@bob:example.org", sends: false },
+    { original: false, peer: "@alice:example.org", sends: false },
+  ])(
+    "keeps a redial separate from an incoming answer ($original, $peer)",
+    ({ original, peer, sends }) => {
+      const scope = testScope();
+      const events = original
+        ? [mockTimelineNotification({ id: "$original" })]
+        : [];
+      const leave$ = new Subject<"allOthersLeft">();
+      const sendEvent = vi.fn().mockResolvedValue({ event_id: "$result" });
+      observeCallOutcome({
+        scope,
+        client: { sendEvent },
+        room: {
+          roomId: "!dm:example.org",
+          getLiveTimeline: () => ({ getEvents: () => events }),
+        },
+        leave$,
+        sentCallNotification$: new BehaviorSubject(null),
+        remoteMembers$: new BehaviorSubject([{ userId: peer }]),
+        localUserId: "@me:example.org",
+        callKind: "incoming",
+      }).subscribe();
+
+      events.push(mockTimelineNotification({ id: "$redial" }));
+      leave$.next("allOthersLeft");
+
+      if (!sends) {
+        expect(sendEvent).not.toHaveBeenCalled();
+      } else
+        expect(sendEvent).toHaveBeenCalledWith(
+          "!dm:example.org",
+          CALL_OUTCOME_EVENT_TYPE,
+          expect.objectContaining({
+            outcome: "answered",
+            "m.relates_to": expect.objectContaining({ event_id: "$original" }),
+          }),
+        );
+      scope.end();
+    },
+  );
+
   it("emits cancelled for an unanswered caller hangup before leave propagates", async () => {
     const scope = testScope();
     const leave$ = new Subject<
@@ -77,7 +160,7 @@ describe("observeCallOutcome", () => {
         sentCallNotification$,
         remoteMembers$,
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
@@ -117,7 +200,7 @@ describe("observeCallOutcome", () => {
       sentCallNotification$,
       remoteMembers$,
       localUserId: "@me:example.org",
-      isDirectCall: true,
+      callKind: "outgoing",
     });
 
     const reasonsPromise = firstValueFrom(reasons$.pipe(toArray()));
@@ -166,7 +249,7 @@ describe("observeCallOutcome", () => {
           ),
         remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
         localUserId: "@me:example.org",
-        isDirectCall: false,
+        callKind: "group",
       }).pipe(toArray()),
     );
 
@@ -198,7 +281,7 @@ describe("observeCallOutcome", () => {
           ),
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
@@ -237,7 +320,7 @@ describe("observeCallOutcome", () => {
         sentCallNotification$,
         remoteMembers$,
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
@@ -286,7 +369,7 @@ describe("observeCallOutcome", () => {
           ),
         remoteMembers$,
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
@@ -347,7 +430,7 @@ describe("observeCallOutcome", () => {
           new BehaviorSubject<CallNotificationWrapper | null>(null),
         remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "incoming",
       }).pipe(toArray()),
     );
 
@@ -390,7 +473,7 @@ describe("observeCallOutcome", () => {
           new BehaviorSubject<CallNotificationWrapper | null>(null),
         remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "incoming",
       }).pipe(toArray()),
     );
 
@@ -439,7 +522,7 @@ describe("observeCallOutcome", () => {
           ),
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
@@ -475,11 +558,12 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         remoteAlertEventIds$,
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
     remoteAlertEventIds$.next(new Set(["$notify"]));
+    remoteAlertEventIds$.next(new Set(["$unrelated"]));
     leave$.next("timeout");
     leave$.complete();
 
@@ -522,7 +606,7 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         remoteAlertEventIds$,
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 
@@ -564,7 +648,7 @@ describe("observeCallOutcome", () => {
           ),
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
-        isDirectCall: true,
+        callKind: "outgoing",
       }).pipe(toArray()),
     );
 

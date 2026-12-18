@@ -250,8 +250,12 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
     });
 
     const localUserId = props.client.getUserId();
-    const isDirectCall =
-      autoLeaveWhenOthersLeft || sendNotificationType === "ring";
+    const callKind =
+      sendNotificationType === "ring"
+        ? "outgoing"
+        : autoLeaveWhenOthersLeft
+          ? "incoming"
+          : "group";
     const leaveWithOutcome$ =
       localUserId === null
         ? vm.leave$
@@ -263,8 +267,9 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
             sentCallNotification$,
             remoteMembers$: vm.remoteMembers$,
             remoteAlertEventIds$: vm.remoteAlertEventIds$,
+            membershipsAtJoin: props.rtcSession.memberships,
             localUserId,
-            isDirectCall,
+            callKind,
           });
 
     leaveWithOutcome$.pipe(scope.bind()).subscribe((reason) => {

@@ -13,7 +13,7 @@ import {
   CALL_OUTCOME_EVENT_TYPE,
   type CallOutcomeTimelineEvent,
   decideCallOutcome,
-  findRelatedRtcNotificationEventId,
+  findIncomingInvitation,
   MAX_RELATED_NOTIFICATION_AGE_MS,
   sendCallOutcomeEvent,
 } from "./CallOutcome";
@@ -225,14 +225,50 @@ describe("buildCallOutcomeContent", () => {
   });
 });
 
-describe("findRelatedRtcNotificationEventId", () => {
+describe("findIncomingInvitation", () => {
   const now = 1_700_000_100_000;
 
-  it("returns the latest active ring notification from another user", () => {
+  it("uses the caller's current membership to distinguish two live rings", () => {
+    const events = ["$previous", "$current"].map((parent) =>
+      timelineEvent({
+        id: `$ring-${parent}`,
+        ts: now - 500,
+        content: {
+          notification_type: "ring",
+          lifetime: 90_000,
+          "m.relates_to": { rel_type: "m.reference", event_id: parent },
+        },
+      }),
+    );
+    const room = { getLiveTimeline: () => ({ getEvents: () => events }) };
+    const caller = { userId: "@alice:example.org", eventId: "$current" };
+    expect(
+      findIncomingInvitation(room, "@me:example.org", now, [caller]),
+    ).toEqual({ eventId: "$ring-$current", sender: caller.userId });
+    events.pop();
+    expect(
+      findIncomingInvitation(room, "@me:example.org", now, [caller]),
+    ).toBeNull();
+  });
+
+  it("does not guess between overlapping incoming rings", () => {
     const room = {
       getLiveTimeline: () => ({
         getEvents: () => [
-          timelineEvent({ id: "$old", ts: now - 40_000 }),
+          timelineEvent({ id: "$first", ts: now - 10_000 }),
+          timelineEvent({ id: "$second", ts: now - 1_000 }),
+        ],
+      }),
+    };
+
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toBeNull();
+  });
+
+  it("returns the single ring active when the session started", () => {
+    const room = {
+      getLiveTimeline: () => ({
+        getEvents: () => [
+          timelineEvent({ id: "$old", ts: now - 90_000 }),
           timelineEvent({
             type: EventType.RTCDecline,
             sender: "@bob:example.org",
@@ -240,6 +276,7 @@ describe("findRelatedRtcNotificationEventId", () => {
             ts: now - 25_000,
           }),
           timelineEvent({ id: "$latest", ts: now - 10_000 }),
+          timelineEvent({ id: "$future", ts: now + 1 }),
           timelineEvent({
             sender: "@me:example.org",
             id: "$mine",
@@ -254,9 +291,10 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
 
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBe("$latest");
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toEqual({
+      eventId: "$latest",
+      sender: "@alice:example.org",
+    });
   });
 
   it.each([
@@ -276,9 +314,10 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
 
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBe(`$notify-${eventType}`);
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toEqual({
+      eventId: `$notify-${eventType}`,
+      sender: "@alice:example.org",
+    });
   });
 
   it("ignores non-ring notifications", () => {
@@ -299,9 +338,7 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
 
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBeNull();
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toBeNull();
   });
 
   it("rejects notifications whose lifetime expired before the session started", () => {
@@ -317,9 +354,7 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
 
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBeNull();
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toBeNull();
   });
 
   it("caps excessive lifetime and rejects notifications older than the max recency window", () => {
@@ -343,9 +378,7 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
 
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBeNull();
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toBeNull();
   });
 
   it("rejects notifications with zero/negative lifetime or missing timestamp", () => {
@@ -366,9 +399,7 @@ describe("findRelatedRtcNotificationEventId", () => {
       }),
     };
 
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBeNull();
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toBeNull();
   });
 
   it("returns null when none are present", () => {
@@ -377,9 +408,7 @@ describe("findRelatedRtcNotificationEventId", () => {
         getEvents: () => [],
       }),
     };
-    expect(
-      findRelatedRtcNotificationEventId(room, "@me:example.org", now),
-    ).toBeNull();
+    expect(findIncomingInvitation(room, "@me:example.org", now)).toBeNull();
   });
 });
 

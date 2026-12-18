@@ -7,14 +7,14 @@ Please see LICENSE in the repository root for full details.
 
 import { type MatrixClient } from "matrix-js-sdk";
 import { logger as rootLogger } from "matrix-js-sdk/lib/logger";
-import { concatMap, map, type Observable, type Subscription } from "rxjs";
+import { EMPTY, filter, type Observable, switchMap, take, tap } from "rxjs";
 import { type ObservableScope } from "@element-hq/matrixrtc-sdk";
 
 import {
   type CallLeaveReason,
   type CallOutcomeRoom,
   decideCallOutcome,
-  findRelatedRtcNotificationEventId,
+  findIncomingInvitation,
   sendCallOutcomeEvent,
 } from "./CallOutcome";
 import { type CallNotificationWrapper } from "./CallNotificationLifecycle";
@@ -30,14 +30,10 @@ export interface ObserveCallOutcomeProps {
   /** Emits invitation event IDs that confirmed ringing on a peer device. */
   remoteAlertEventIds$?: Observable<ReadonlySet<string>>;
   localUserId: string;
-  /** True only for Direct / 1:1 ringing calls; group calls never emit outcomes. */
-  isDirectCall: boolean;
+  membershipsAtJoin?: readonly { userId: string; eventId: string }[];
+  callKind: "outgoing" | "incoming" | "group";
 }
 
-/**
- * Delays each leave emission until an `org.letro.call.outcome` send attempt
- * finishes (when one is warranted), so the widget client is still usable.
- */
 export function observeCallOutcome({
   scope,
   client,
@@ -47,79 +43,82 @@ export function observeCallOutcome({
   remoteMembers$,
   remoteAlertEventIds$,
   localUserId,
-  isDirectCall,
+  membershipsAtJoin,
+  callKind,
 }: ObserveCallOutcomeProps): Observable<CallLeaveReason> {
-  if (!isDirectCall) return leave$;
+  if (callKind === "group") return leave$;
 
-  const logger = rootLogger.getChild("[CallOutcome]");
-  const sessionStartedAtMs = Date.now();
-
+  const invitationAtJoin =
+    callKind === "incoming"
+      ? findIncomingInvitation(room, localUserId, Date.now(), membershipsAtJoin)
+      : null;
   let sentNotificationEventId: string | null = null;
-  let wasAnswered = false;
   let answeredAtMs: number | null = null;
-  const alertedEventIds = new Set<string>();
+  let didRing = false;
 
-  const remotePresent$ = remoteMembers$.pipe(
-    map((members) => members.some((member) => member.userId !== localUserId)),
-  );
-
-  const tracking: Subscription[] = [];
-  tracking.push(
-    sentCallNotification$.subscribe((notification) => {
-      if (
-        notification?.event_id &&
-        notification.notification_type === "ring" &&
-        notification.lifetime > 0
-      ) {
-        sentNotificationEventId = notification.event_id;
-      }
-    }),
-  );
-  if (remoteAlertEventIds$) {
-    tracking.push(
-      remoteAlertEventIds$.subscribe((ids) => {
-        for (const id of ids) alertedEventIds.add(id);
-      }),
-    );
+  if (callKind === "outgoing") {
+    sentCallNotification$
+      .pipe(
+        filter(
+          (notification): notification is CallNotificationWrapper =>
+            !!notification?.event_id &&
+            notification.notification_type === "ring" &&
+            notification.lifetime > 0,
+        ),
+        take(1),
+        tap((notification) => {
+          sentNotificationEventId = notification.event_id;
+        }),
+        switchMap((notification) =>
+          (remoteAlertEventIds$ ?? EMPTY).pipe(
+            filter((ids) => ids.has(notification.event_id)),
+            take(1),
+          ),
+        ),
+        scope.bind(),
+      )
+      .subscribe(() => {
+        didRing = true;
+      });
   }
-  tracking.push(
-    remotePresent$.subscribe((present) => {
-      if (wasAnswered || !present) return;
-      wasAnswered = true;
+
+  remoteMembers$
+    .pipe(
+      scope.bind(),
+      filter((members) =>
+        members.some((member) =>
+          callKind === "incoming"
+            ? member.userId === invitationAtJoin?.sender
+            : member.userId !== localUserId,
+        ),
+      ),
+      take(1),
+    )
+    .subscribe(() => {
       answeredAtMs = Date.now();
-    }),
-  );
-  scope.onEnd(() => {
-    for (const sub of tracking) sub.unsubscribe();
-  });
+    });
 
   return leave$.pipe(
-    concatMap(async (leaveReason) => {
+    take(1),
+    tap((leaveReason) => {
       const decision = decideCallOutcome({
-        isDirectCall,
+        isDirectCall: true,
         leaveReason,
         sentNotificationEventId,
-        relatedNotificationEventId: findRelatedRtcNotificationEventId(
-          room,
-          localUserId,
-          sessionStartedAtMs,
-        ),
-        wasAnswered,
-        didRing:
-          sentNotificationEventId !== null &&
-          alertedEventIds.has(sentNotificationEventId),
+        relatedNotificationEventId: invitationAtJoin?.eventId ?? null,
+        wasAnswered: answeredAtMs !== null,
+        didRing,
         answeredAtMs,
         endedAtMs: Date.now(),
       });
+      // Start the widget request while the bridge is alive. Media teardown must
+      // never depend on its reply.
       if (decision !== null) {
-        try {
-          await sendCallOutcomeEvent(client, room.roomId, decision);
-        } catch (error) {
-          // Leave still proceeds; clients keep a generic Call tile without outcome.
-          logger.warn("Call outcome emit failed; continuing leave", error);
-        }
+        void sendCallOutcomeEvent(client, room.roomId, decision).catch(() => {
+          rootLogger.warn("Call ended without a confirmed history update");
+        });
       }
-      return leaveReason;
     }),
+    scope.share,
   );
 }

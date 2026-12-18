@@ -6,7 +6,6 @@ Please see LICENSE in the repository root for full details.
 */
 
 import { EventType, RelationType, type MatrixClient } from "matrix-js-sdk";
-import { logger as rootLogger } from "matrix-js-sdk/lib/logger";
 
 /** Minimal timeline event surface used to locate a related notification. */
 export interface CallOutcomeTimelineEvent {
@@ -31,7 +30,11 @@ export const MAX_RELATED_NOTIFICATION_AGE_MS = 10 * 60 * 1000;
 /** Encrypted Direct-call disposition folded onto `m.rtc.notification`. */
 export const CALL_OUTCOME_EVENT_TYPE = "org.letro.call.outcome";
 
-export type CallOutcomeKind = "answered" | "missed" | "unavailable" | "cancelled";
+export type CallOutcomeKind =
+  | "answered"
+  | "missed"
+  | "unavailable"
+  | "cancelled";
 
 export type CallLeaveReason =
   | "user"
@@ -139,18 +142,19 @@ const RTC_NOTIFICATION_EVENT_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Most recent active ringing `m.rtc.notification` in the live timeline not sent
+ * Only unambiguous ringing `m.rtc.notification` in the live timeline not sent
  * by us, bounded by the notification's `lifetime` and a maximum recency window
  * relative to `referenceTimeMs` (when the call session started).
  */
-export function findRelatedRtcNotificationEventId(
+export function findIncomingInvitation(
   room: Pick<CallOutcomeRoom, "getLiveTimeline">,
   localUserId: string,
-  referenceTimeMs: number = Date.now(),
-): string | null {
+  referenceTimeMs: number,
+  memberships: readonly { userId: string; eventId: string }[] = [],
+): { eventId: string; sender: string } | null {
   const events = room.getLiveTimeline().getEvents();
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
+  let candidate: { eventId: string; sender: string } | null = null;
+  for (const event of events) {
     if (!RTC_NOTIFICATION_EVENT_TYPES.has(event.getType())) continue;
     const sender = event.getSender();
     if (!sender || sender === localUserId) continue;
@@ -159,7 +163,8 @@ export function findRelatedRtcNotificationEventId(
     if (content?.notification_type !== "ring") continue;
 
     const eventTs = event.getTs();
-    if (!Number.isFinite(eventTs) || eventTs <= 0) continue;
+    if (!Number.isFinite(eventTs) || eventTs <= 0 || eventTs > referenceTimeMs)
+      continue;
     if (referenceTimeMs - eventTs > MAX_RELATED_NOTIFICATION_AGE_MS) continue;
 
     const lifetime = content.lifetime;
@@ -174,14 +179,29 @@ export function findRelatedRtcNotificationEventId(
         lifetime,
         MAX_RELATED_NOTIFICATION_AGE_MS,
       );
-      if (eventTs + effectiveLifetime < referenceTimeMs) continue;
+      if (eventTs + effectiveLifetime <= referenceTimeMs) continue;
     }
 
     const eventId = event.getId();
     if (!eventId) continue;
-    return eventId;
+    const parent = content["m.relates_to"];
+    if (
+      parent !== undefined &&
+      !(
+        parent &&
+        typeof parent === "object" &&
+        "event_id" in parent &&
+        memberships.some(
+          (member) =>
+            member.userId === sender && member.eventId === parent.event_id,
+        )
+      )
+    )
+      continue;
+    if (candidate !== null && candidate.eventId !== eventId) return null;
+    candidate = { eventId, sender };
   }
-  return null;
+  return candidate;
 }
 
 export async function sendCallOutcomeEvent(
@@ -189,20 +209,9 @@ export async function sendCallOutcomeEvent(
   roomId: string,
   decision: CallOutcomeDecision,
 ): Promise<string | undefined> {
-  const logger = rootLogger.getChild("[CallOutcome]");
   const content = buildCallOutcomeContent(decision);
-  try {
-    const result = await client
-      // @ts-expect-error - org.letro.call.outcome is not part of TimelineEvents but custom events are allowed.
-      .sendEvent(roomId, CALL_OUTCOME_EVENT_TYPE, content);
-    logger.info("Sent call outcome", {
-      outcome: decision.outcome,
-      notificationEventId: decision.notificationEventId,
-      eventId: result.event_id,
-    });
-    return result.event_id;
-  } catch (error) {
-    logger.error("Failed to send call outcome", error);
-    throw error;
-  }
+  const result = await client
+    // @ts-expect-error - org.letro.call.outcome is not part of TimelineEvents but custom events are allowed.
+    .sendEvent(roomId, CALL_OUTCOME_EVENT_TYPE, content);
+  return result.event_id;
 }
