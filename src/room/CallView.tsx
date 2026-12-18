@@ -70,6 +70,7 @@ import { useAppBarTitle } from "../AppBar.tsx";
 import { useBehavior } from "../useBehavior.ts";
 import { useRootElement } from "../RootElementContext.ts";
 import { useHostBridge } from "../HostBridge.ts";
+import { handleHostHangup } from "../state/CallViewModel/HostHangup";
 import { waitForCallCleanup } from "../state/CallViewModel/CallCleanup";
 import { useMuteStates } from "../state/useMuteStates.ts";
 import { useLeaveToHome } from "../LeaveToHomeContext.ts";
@@ -367,7 +368,24 @@ const LoadedCallView: FC<LoadedProps> = ({
   ]);
 
   // TODO refactor this + "joined" to just one callState
-  const [left, setLeft] = useState(false);
+  const [exit, setExit] = useState<{
+    departure: Promise<boolean>;
+    history: Promise<unknown> | undefined;
+  } | null>(null);
+
+  // ActiveCall stops listening on unmount. Keep acknowledging host requests
+  // during cleanup without starting another departure or writing history twice.
+  useEffect(() => {
+    if (joined || !exit) return;
+    const subscription = hostBridge.hangUp$.subscribe((request) => {
+      void handleHostHangup(
+        request,
+        { leave: async () => exit.departure },
+        exit.history ? async () => exit.history : undefined,
+      );
+    });
+    return () => subscription.unsubscribe();
+  }, [exit, hostBridge, joined]);
 
   const leaveToHome = useLeaveToHome();
 
@@ -376,6 +394,7 @@ const LoadedCallView: FC<LoadedProps> = ({
     (
       reason: "timeout" | "user" | "allOthersLeft" | "decline" | "error",
       history?: Promise<unknown>,
+      departure: Promise<boolean> = Promise.resolve(false),
     ): void => {
       const sound =
         reason === "timeout" || reason === "decline" ? reason : "left";
@@ -388,7 +407,7 @@ const LoadedCallView: FC<LoadedProps> = ({
       const soundDurationMs = (audio?.soundDuration[sound] ?? 0) * 1_000;
 
       setJoined(false);
-      setLeft(true);
+      setExit({ departure, history });
 
       // We need to wait until the callEnded event is tracked on PostHog,
       // otherwise we may be torn down first.
@@ -528,7 +547,7 @@ const LoadedCallView: FC<LoadedProps> = ({
         />
       </>
     );
-  } else if (left && !hostControlsLifetime) {
+  } else if (exit && !hostControlsLifetime) {
     // Left, and it is up to us what to show next:
 
     // The call ended view is shown for two reasons: prompting guests to create
@@ -553,7 +572,7 @@ const LoadedCallView: FC<LoadedProps> = ({
       // LobbyView again which would open capture devices again.
       body = null;
     }
-  } else if (left && hostControlsLifetime) {
+  } else if (exit && hostControlsLifetime) {
     // Left, and the host decides what happens next:
     body = returnToLobby ? lobbyView : null;
   } else if (preload || skipLobby) {
@@ -568,7 +587,7 @@ const LoadedCallView: FC<LoadedProps> = ({
       recoveryActionHandler={async (action) => {
         setExternalError(null);
         if (action == "reconnect") {
-          setLeft(false);
+          setExit(null);
           await enterRTCSessionOrError(rtcSession).catch((e) => {
             logger.error("Error re-entering RTC session", e);
           });

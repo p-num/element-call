@@ -152,6 +152,7 @@ export interface ActiveCallProps extends Omit<
   onLeft: (
     reason: "user" | "timeout" | "decline" | "allOthersLeft" | "error",
     history?: Promise<unknown>,
+    departure?: Promise<boolean>,
   ) => void;
 }
 
@@ -296,7 +297,12 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
                 ? "othersLeft"
                 : "left",
         );
-        onLeft(reason, history);
+        // leave() caches the actual membership result, including a failed leave.
+        onLeft(
+          reason,
+          history,
+          rtcParticipation.leave().catch(() => false),
+        );
       });
 
     return (): void => {
