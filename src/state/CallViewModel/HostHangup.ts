@@ -10,6 +10,7 @@ import { type RTCParticipation } from "@element-hq/matrixrtc-sdk";
 import {
   type HangupReply,
   type HangupRequest,
+  type HostBridge,
   type HostRequest,
 } from "../../HostBridge";
 import { waitForCallCleanup } from "./CallCleanup";
@@ -24,14 +25,33 @@ export async function handleHostHangup(
     request.reply();
     return;
   }
-  let left = false;
-  try {
-    left = await participation.leave();
-  } catch {
-    // A failed leave must not authorize the host to switch calls.
-  }
+  const left = await leaveParticipation(participation);
   if (requestHistory) {
     await waitForCallCleanup([], 0, Promise.resolve().then(requestHistory));
   }
   request.reply({ left });
+}
+
+export async function leaveParticipation(
+  participation: Pick<RTCParticipation, "leave">,
+): Promise<boolean> {
+  try {
+    return await participation.leave();
+  } catch {
+    // A failed leave must not authorize the host to switch calls.
+    return false;
+  }
+}
+
+export function listenForLateHangups(
+  hostBridge: HostBridge,
+  departure: Promise<boolean>,
+  history?: Promise<unknown>,
+): () => void {
+  const participation = { leave: async () => departure };
+  const requestHistory = history ? async () => history : undefined;
+  const subscription = hostBridge.hangUp$.subscribe((request) => {
+    void handleHostHangup(request, participation, requestHistory);
+  });
+  return () => subscription.unsubscribe();
 }

@@ -70,7 +70,7 @@ import { useAppBarTitle } from "../AppBar.tsx";
 import { useBehavior } from "../useBehavior.ts";
 import { useRootElement } from "../RootElementContext.ts";
 import { useHostBridge } from "../HostBridge.ts";
-import { handleHostHangup } from "../state/CallViewModel/HostHangup";
+import { listenForLateHangups } from "../state/CallViewModel/HostHangup";
 import { waitForCallCleanup } from "../state/CallViewModel/CallCleanup";
 import { useMuteStates } from "../state/useMuteStates.ts";
 import { useLeaveToHome } from "../LeaveToHomeContext.ts";
@@ -377,14 +377,7 @@ const LoadedCallView: FC<LoadedProps> = ({
   // during cleanup without starting another departure or writing history twice.
   useEffect(() => {
     if (joined || !exit) return;
-    const subscription = hostBridge.hangUp$.subscribe((request) => {
-      void handleHostHangup(
-        request,
-        { leave: async () => exit.departure },
-        exit.history ? async () => exit.history : undefined,
-      );
-    });
-    return () => subscription.unsubscribe();
+    return listenForLateHangups(hostBridge, exit.departure, exit.history);
   }, [exit, hostBridge, joined]);
 
   const leaveToHome = useLeaveToHome();
