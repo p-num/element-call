@@ -30,6 +30,7 @@ import { useTranslation } from "react-i18next";
 import { Header, LeftNav, RightNav, RoomHeaderInfo } from "../Header";
 import { HeaderStyle, useUrlParams } from "../UrlParams";
 import { useCallViewKeyboardShortcuts } from "../useCallViewKeyboardShortcuts";
+import { leaveParticipation } from "../state/CallViewModel/HostHangup";
 import { useHostBridge } from "../HostBridge.ts";
 import { useRootElement } from "../RootElementContext";
 import { observeElementSize$ } from "../utils/elementSize";
@@ -298,11 +299,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
                 : "left",
         );
         // leave() caches the actual membership result, including a failed leave.
-        onLeft(
-          reason,
-          history,
-          rtcParticipation.leave().catch(() => false),
-        );
+        onLeft(reason, history, leaveParticipation(rtcParticipation));
       });
 
     return (): void => {
