@@ -55,6 +55,8 @@ import {
 import { CallView } from "./CallView";
 import { GroupCallErrorBoundary } from "./GroupCallErrorBoundary";
 import {
+  type HangupReply,
+  type HangupRequest,
   type HostBridge,
   HostBridgeProvider,
   type HostRequest,
@@ -289,6 +291,43 @@ test("Should ask the host to close when all other left and play a sound", async 
   expect(playSound).toHaveBeenCalledWith("left", 0);
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
 }, 80000);
+
+test.each([true, false])(
+  "replies to a host hangup during post-call cleanup with the real leave result (%s)",
+  async (left) => {
+    const history = Promise.withResolvers<void>();
+    const departure = Promise.withResolvers<boolean>();
+    const hangUp$ = new Subject<
+      HostRequest<HangupRequest, HangupReply | void>
+    >();
+    const reply = vi.fn();
+    const legacy = vi.fn();
+    vi.mocked(ActiveCall).mockImplementation(({ onLeft }) => (
+      <button
+        onClick={() => onLeft("user", history.promise, departure.promise)}
+      >
+        Leave
+      </button>
+    ));
+    const { getByText } = createCallView({
+      ...nullHostBridge,
+      hangUp$,
+      close: vi.fn(),
+    });
+    act(() => getByText("Leave").click());
+    expect(screen.queryByText("Leave")).toBeNull();
+    hangUp$.next({ data: {}, reply: legacy });
+    hangUp$.next({ data: { wait_for_leave: true }, reply });
+    expect(legacy).toHaveBeenCalledExactlyOnceWith();
+    departure.resolve(left);
+    await flushPromises();
+    expect(reply).not.toHaveBeenCalled();
+    history.resolve();
+    await waitFor(() =>
+      expect(reply).toHaveBeenCalledExactlyOnceWith({ left }),
+    );
+  },
+);
 
 test("closes an ended call when its leave sound and optional host hint never settle", async () => {
   const close = vi.fn().mockResolvedValue(undefined);
