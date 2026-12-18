@@ -1,0 +1,216 @@
+// Formal model of single-writer outcome ownership across Element Call + native/web hosts,
+// including host-initiated wait_for_leave hangup bounded outcome delivery.
+
+type Role = | Caller | Callee
+type Engine = | PreJoin | Joined | Crashed | Left
+
+// Mutation switches for negative controls (0 = fixed design):
+// 1 = dual host writer emits Cancelled even after renderer joined & observed peer
+// 2 = Android callee host emits Answered on local media connect without peer overlap (F1)
+// 3 = handleHostHangup replies { left } before outcome send settles or 2s deadline fires (Trap 1)
+const BUG: Int;
+
+struct State {
+    role: Role,
+    engine: Engine,
+    local_connected: Bool,
+    peer_seen: Bool,
+    emitted_answered: Bool,
+    emitted_unanswered_count: 0..=2,
+    outcome_in_flight: Bool,
+    outcome_settled: Bool,
+    deadline_elapsed: Bool,
+    renderer_left: Bool,
+    missed_exit: Bool,
+    host_hangup_requested: Bool,
+    host_hangup_replied: Bool,
+}
+
+impl State {
+    action init() -> State {
+        any r: Role {
+            State {
+                role: r,
+                engine: PreJoin,
+                local_connected: false,
+                peer_seen: false,
+                emitted_answered: false,
+                emitted_unanswered_count: 0,
+                outcome_in_flight: false,
+                outcome_settled: false,
+                deadline_elapsed: false,
+                renderer_left: false,
+                missed_exit: false,
+                host_hangup_requested: false,
+                host_hangup_replied: false,
+            }
+        }
+    }
+
+    action renderer_join(self) -> State {
+        require self.engine == PreJoin;
+        Self { ..self, engine: Joined }
+    }
+
+    action local_media_connect(self) -> State {
+        require self.engine == Joined && !self.local_connected;
+        Self { ..self, local_connected: true }
+    }
+
+    action observe_peer(self) -> State {
+        require self.engine == Joined && !self.peer_seen;
+        Self { ..self, peer_seen: true }
+    }
+
+    // Host pre-join abandon or ring expiry (fallback when renderer never joined).
+    action host_prejoin_fallback(self) -> State {
+        require self.role == Caller && self.engine == PreJoin && self.emitted_unanswered_count == 0;
+        Self { ..self, engine: Left, emitted_unanswered_count: 1, outcome_settled: true }
+    }
+
+    // Renderer process crash fallback (only when renderer died before leaving).
+    action renderer_crash(self) -> State {
+        require self.engine == Joined;
+        let emit_unanswered = self.role == Caller && !self.peer_seen && self.emitted_unanswered_count == 0;
+        Self {
+            ..self,
+            engine: Crashed,
+            emitted_unanswered_count: if emit_unanswered { self.emitted_unanswered_count + 1 } else { self.emitted_unanswered_count },
+        }
+    }
+
+    // Renderer leaves cleanly (either user hangup or host hangup): single writer starts outcome send.
+    action renderer_leave(self) -> State {
+        require self.engine == Joined;
+        let emit_ans = self.peer_seen;
+        let emit_unans = self.role == Caller && !self.peer_seen;
+        let needs_send = emit_ans || emit_unans;
+        Self {
+            ..self,
+            engine: Left,
+            renderer_left: true,
+            emitted_answered: self.emitted_answered || emit_ans,
+            emitted_unanswered_count: if emit_unans { self.emitted_unanswered_count + 1 } else { self.emitted_unanswered_count },
+            outcome_in_flight: needs_send,
+            outcome_settled: !needs_send,
+        }
+    }
+
+    // Buggy dual-writer host emits on teardown even though renderer joined.
+    action host_teardown_duplicate(self) -> State {
+        require self.engine == Left;
+        if BUG == 1 && self.role == Caller && self.peer_seen && self.emitted_unanswered_count == 0 {
+            // Host stale room info emits Cancelled even after peer was seen!
+            Self { ..self, emitted_unanswered_count: self.emitted_unanswered_count + 1 }
+        } else if BUG == 2 && self.role == Callee && self.local_connected && !self.emitted_answered {
+            // Android callee emits Answered on local media connect without peer!
+            Self { ..self, emitted_answered: true }
+        } else {
+            require false;
+            self
+        }
+    }
+
+    action request_host_hangup(self) -> State {
+        require !self.host_hangup_requested && (self.engine == Joined || self.renderer_left);
+        Self { ..self, host_hangup_requested: true, missed_exit: BUG == 4 && self.outcome_settled }
+    }
+
+    action finish_outcome_send(self) -> State {
+        require self.outcome_in_flight;
+        Self { ..self, outcome_in_flight: false, outcome_settled: true }
+    }
+
+    action fire_deadline(self) -> State {
+        require self.outcome_in_flight && !self.deadline_elapsed;
+        Self { ..self, deadline_elapsed: true }
+    }
+
+    // handleHostHangup reply ({ left }) after media left AND (outcome settled OR 2s deadline).
+    action reply_host_hangup(self) -> State {
+        require self.host_hangup_requested && !self.host_hangup_replied && self.engine == Left;
+        require !self.missed_exit;
+        if BUG == 3 {
+            // Bug: replies immediately after participation.leave() while outcome is still in flight.
+            Self { ..self, host_hangup_replied: true }
+        } else {
+            require self.outcome_settled || self.deadline_elapsed;
+            Self { ..self, host_hangup_replied: true }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.renderer_join(),
+            self.local_media_connect(),
+            self.observe_peer(),
+            self.host_prejoin_fallback(),
+            self.renderer_crash(),
+            self.renderer_leave(),
+            self.host_teardown_duplicate(),
+            self.request_host_hangup(),
+            self.finish_outcome_send(),
+            self.fire_deadline(),
+            self.reply_host_hangup(),
+        }
+    }
+
+    fn late_hangup_can_reply(self) -> Bool {
+        (self.host_hangup_requested && !self.host_hangup_replied && self.engine == Left &&
+            (self.outcome_settled || self.deadline_elapsed)) ==> enabled(self.reply_host_hangup())
+    }
+
+    fn single_unanswered_writer(self) -> Bool {
+        self.emitted_unanswered_count <= 1
+    }
+
+    fn no_unanswered_after_peer_seen(self) -> Bool {
+        self.peer_seen ==> (self.emitted_unanswered_count == 0)
+    }
+
+    fn no_callee_answer_without_peer(self) -> Bool {
+        (self.role == Callee && self.emitted_answered) ==> self.peer_seen
+    }
+
+    fn host_hangup_waits_for_bounded_outcome(self) -> Bool {
+        self.host_hangup_replied ==> (self.outcome_settled || self.deadline_elapsed)
+    }
+}
+
+model fixed {
+    const BUG = 0;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::single_unanswered_writer,
+        State::late_hangup_can_reply,
+        State::no_unanswered_after_peer_seen,
+        State::no_callee_answer_without_peer,
+        State::host_hangup_waits_for_bounded_outcome,
+    ];
+    deadlock = false;
+}
+
+model bug_dual_host_writer {
+    ..fixed;
+    const BUG = 1;
+    expect = invariant(State::no_unanswered_after_peer_seen);
+}
+
+model bug_android_callee_answered_without_peer {
+    ..fixed;
+    const BUG = 2;
+    expect = invariant(State::no_callee_answer_without_peer);
+}
+
+model bug_host_hangup_replies_before_outcome {
+    ..fixed;
+    const BUG = 3;
+    expect = invariant(State::host_hangup_waits_for_bounded_outcome);
+}
+
+model bug_non_replaying_exit {
+    ..fixed;
+    const BUG = 4;
+    expect = invariant(State::late_hangup_can_reply);
+}

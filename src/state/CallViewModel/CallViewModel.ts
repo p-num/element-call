@@ -203,6 +203,7 @@ export interface CallViewModelOptions {
    * to know when the user joins or leaves. Defaults to no host.
    */
   hostBridge?: HostBridge;
+  requestHangupHistory?: () => Promise<unknown>;
   /** The style of header to show. Defaults to {@link HeaderStyle.Standard}. */
   header?: HeaderStyle;
   /** Whether the call controls should be shown. Defaults to true. */
@@ -886,7 +887,9 @@ export function createCallViewModel$(
   const userHangup$ = new Subject<void>();
 
   const hostHangup$ = hostBridge.hangUp$.pipe(
-    mergeMap(async (request) => handleHostHangup(request, rtcParticipation)),
+    mergeMap(async (request) =>
+      handleHostHangup(request, rtcParticipation, options.requestHangupHistory),
+    ),
   );
 
   const leave$: Observable<"user" | "timeout" | "decline" | "allOthersLeft"> =

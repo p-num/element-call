@@ -12,6 +12,7 @@ import {
   filter,
   map,
   type Observable,
+  shareReplay,
   switchMap,
   take,
   tap,
@@ -43,7 +44,7 @@ export interface ObserveCallOutcomeProps {
   callKind: "outgoing" | "incoming" | "group";
 }
 
-interface CallExit {
+export interface CallExit {
   reason: CallLeaveReason;
   history?: Promise<unknown>;
 }
@@ -62,7 +63,12 @@ export function observeCallOutcome({
   callKind,
 }: ObserveCallOutcomeProps): Observable<CallExit> {
   if (callKind === "group" || localUserId === null)
-    return leave$.pipe(map((reason) => ({ reason })));
+    return leave$.pipe(
+      take(1),
+      map((reason) => ({ reason })),
+      scope.bind(),
+      shareReplay(1),
+    );
 
   // Only older hosts need the timeline. A selected invitation remains valid
   // across widget sync delays and membership event rotation.
@@ -142,6 +148,7 @@ export function observeCallOutcome({
       );
       return { reason: leaveReason, history };
     }),
-    scope.share,
+    scope.bind(),
+    shareReplay(1),
   );
 }

@@ -84,6 +84,7 @@ describe("call view model host integration", () => {
       HostRequest<HangupRequest, HangupReply | void>
     >();
     const result = Promise.withResolvers<boolean>();
+    const history = Promise.withResolvers<void>();
     const events: string[] = [];
     const reply = vi.fn(() => {
       events.push("reply");
@@ -97,14 +98,23 @@ describe("call view model host integration", () => {
         });
         requests.next({ data: { wait_for_leave: true }, reply });
       },
-      { hostBridge: { ...nullHostBridge, hangUp$: requests } },
+      {
+        hostBridge: { ...nullHostBridge, hangUp$: requests },
+        requestHangupHistory: async () => {
+          events.push("history");
+          return history.promise;
+        },
+      },
     );
     await flushPromises();
     expect(events).toEqual([]);
     result.resolve(true);
     await flushPromises();
+    expect(events).toEqual(["history"]);
+    history.resolve();
+    await flushPromises();
     expect(reply).toHaveBeenCalledExactlyOnceWith({ left: true });
-    expect(events).toEqual(["reply", "close"]);
+    expect(events).toEqual(["history", "reply", "close"]);
   });
 
   it.each([undefined, null])(

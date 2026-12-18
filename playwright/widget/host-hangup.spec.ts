@@ -65,6 +65,7 @@ for (const shape of ["omitted", "null", "confirmed"] as const) {
     const { brooks, whistler } = asWidget;
     const messages = await recordWidgetMessages(brooks.page, [
       "im.vector.hangup",
+      "send_event",
       "io.letro.connection_state",
     ]);
     await TestHelpers.startCallInCurrentRoom(brooks.page, true);
@@ -105,6 +106,16 @@ for (const shape of ["omitted", "null", "confirmed"] as const) {
           messages.find((message) => message.requestId === requestId)?.response,
       )
       .toEqual(shape === "confirmed" ? { left: true } : {});
+    if (shape === "confirmed") {
+      const replyIndex = messages.findIndex((m) => m.requestId === requestId);
+      const outcomes = messages.filter(
+        (m) =>
+          m.action === "send_event" &&
+          m.data?.type === "org.letro.call.outcome",
+      );
+      expect(outcomes).toHaveLength(1);
+      expect(messages.indexOf(outcomes[0])).toBeLessThan(replyIndex);
+    }
     await expect(
       brooks.page.locator('iframe[title="Element Call"]'),
     ).not.toBeVisible();

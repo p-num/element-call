@@ -8,6 +8,7 @@ Please see LICENSE in the repository root for full details.
 import { type Page } from "@playwright/test";
 
 type Payload = {
+  type?: string;
   wait_for_leave?: boolean;
   connected?: boolean;
   sequence?: number;

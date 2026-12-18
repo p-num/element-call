@@ -112,6 +112,9 @@ describe("observeCallOutcome", () => {
     sentCallNotification$.next(mockNotification("$redial"));
     leave$.next("user");
     leave$.next("timeout");
+    const late = vi.fn();
+    reasons.subscribe(late);
+    expect(late).toHaveBeenCalledExactlyOnceWith(onLeft.mock.calls[0][0]);
 
     expect(onLeft.mock.calls).toEqual([
       [{ reason: "user", history: expect.any(Promise) }],
