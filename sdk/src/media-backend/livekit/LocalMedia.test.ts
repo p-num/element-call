@@ -383,22 +383,19 @@ describe("createLivekitLocalMedia", () => {
       [{ source: "microphone" }, { source: "camera" }],
     );
     const { connection, participant } = fakeConnection();
-    let micAttempts = 0;
-    let camAttempts = 0;
-    vi.mocked(participant.recoverCapture).mockImplementation(async (source) => {
-      if (source === Track.Source.Microphone) {
-        micAttempts += 1;
-        if (micAttempts === 1) {
-          throw new DOMException("mic busy after WhatsApp", "NotReadableError");
-        }
-      }
-      if (source === Track.Source.Camera) {
-        camAttempts += 1;
-        if (camAttempts <= 2) {
-          throw new DOMException("camera busy after FaceTime", "NotReadableError");
-        }
-      }
-    });
+    const busy = new DOMException("Device in use", "NotReadableError");
+    const mic = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValue(undefined);
+    const camera = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(busy)
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValue(undefined);
+    vi.mocked(participant.recoverCapture).mockImplementation(async (source) =>
+      source === Track.Source.Microphone ? mic() : camera(),
+    );
     connectionMap$.next(mapOf(connection));
     localTransport$.next(localTransport);
     media.setPublishing(true);
@@ -416,7 +413,7 @@ describe("createLivekitLocalMedia", () => {
 
       // After 300ms first automatic retry, mic recovers while camera retries once more at +900ms.
       await vi.advanceTimersByTimeAsync(300);
-      expect(micAttempts).toBe(2);
+      expect(mic).toHaveBeenCalledTimes(2);
       expect(media.interruption$.value).toEqual({
         kind: "unavailable",
         sources: ["camera"],
@@ -424,7 +421,7 @@ describe("createLivekitLocalMedia", () => {
       });
 
       await vi.advanceTimersByTimeAsync(900);
-      expect(camAttempts).toBe(3);
+      expect(camera).toHaveBeenCalledTimes(3);
       expect(media.interruption$.value).toEqual({ kind: "normal" });
     } finally {
       vi.useRealTimers();
