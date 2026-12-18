@@ -1,0 +1,73 @@
+const WAIT_FOR_WRITE: Bool;
+const USE_LATEST_RING: Bool;
+const ALLOW_REPEATS: Bool;
+
+struct State {
+    redial: Bool,
+    attempts: 0..=2,
+    writes: 0..=2,
+    targeted_redial: Bool,
+    completed: Bool,
+    left: Bool,
+}
+
+impl State {
+    action init() -> State {
+        Self { redial: false, attempts: 0, writes: 0, targeted_redial: false, completed: false, left: false }
+    }
+
+    action leave(self) -> State {
+        require self.attempts < 2;
+        let first = self.attempts == 0;
+        let send = first || ALLOW_REPEATS;
+        Self { ..self, attempts: self.attempts + 1, writes: if send { self.writes + 1 } else { self.writes },
+               targeted_redial: self.targeted_redial || (send && USE_LATEST_RING && self.redial),
+               left: self.left || !WAIT_FOR_WRITE }
+    }
+
+    action redial_call(self) -> State {
+        require !self.redial;
+        Self { ..self, redial: true }
+    }
+
+    action finish_write(self) -> State {
+        require self.writes > 0 && !self.completed;
+        Self { ..self, completed: true, left: true }
+    }
+
+    action next(self) -> State {
+        any { self.leave(), self.redial_call(), self.finish_write() }
+    }
+
+    fn immediate_exit(self) -> Bool { self.attempts > 0 ==> self.left }
+    fn one_write(self) -> Bool { self.writes <= 1 }
+    fn owns_invitation(self) -> Bool { !self.targeted_redial }
+}
+
+model leave_call {
+    const WAIT_FOR_WRITE = false;
+    const USE_LATEST_RING = false;
+    const ALLOW_REPEATS = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::immediate_exit, State::one_write, State::owns_invitation];
+    deadlock = false;
+}
+
+model blocked_leave {
+    ..leave_call;
+    const WAIT_FOR_WRITE = true;
+    expect = invariant(State::immediate_exit);
+}
+
+model latest_invitation {
+    ..leave_call;
+    const USE_LATEST_RING = true;
+    expect = invariant(State::owns_invitation);
+}
+
+model double_hangup {
+    ..leave_call;
+    const ALLOW_REPEATS = true;
+    expect = invariant(State::one_write);
+}

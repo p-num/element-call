@@ -14,6 +14,51 @@ import { recordWidgetMessages, sendWidgetRequest } from "./messages.ts";
 
 widgetTest.use({ callType: "dm" });
 
+widgetTest(
+  "End call closes the widget even when the host never replies to the history write",
+  async ({ asWidget }) => {
+    const { brooks, whistler } = asWidget;
+    const { page } = brooks;
+    const messages = await recordWidgetMessages(page, [
+      "io.letro.connection_state",
+    ]);
+    await TestHelpers.startCallInCurrentRoom(page, true);
+    await TestHelpers.joinCallInCurrentDM(whistler.page, true);
+    await expect
+      .poll(() => messages.some((m) => m.data?.connected === true))
+      .toBe(true);
+
+    const frame = page.locator('iframe[title="Element Call"]');
+    await frame.evaluate((iframe: HTMLIFrameElement) => {
+      window.addEventListener(
+        "message",
+        (event) => {
+          const message = event.data;
+          if (
+            event.source === iframe.contentWindow &&
+            event.origin === new URL(iframe.src).origin &&
+            message?.api === "fromWidget" &&
+            message.action === "send_event" &&
+            message.data?.type === "org.letro.call.outcome"
+          ) {
+            event.stopImmediatePropagation();
+            void window.recordCallStatusMessage(message);
+          }
+        },
+        { capture: true },
+      );
+    });
+    await frame
+      .contentFrame()
+      .getByRole("button", { name: "End call" })
+      .click();
+    await expect
+      .poll(() => messages.filter((m) => m.action === "send_event").length)
+      .toBe(1);
+    await expect(frame).not.toBeVisible();
+  },
+);
+
 for (const shape of ["omitted", "null", "confirmed"] as const) {
   widgetTest(`Host hangup with ${shape} data`, async ({ asWidget }) => {
     test.slow();
