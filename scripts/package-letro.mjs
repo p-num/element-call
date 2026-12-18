@@ -16,6 +16,24 @@ const revision = execFileSync("git", ["rev-parse", "HEAD"], {
 const version = process.env.LETRO_CALL_VERSION || "0.25.0-letro.4";
 if (!/^\d+\.\d+\.\d+-letro\.\d+$/.test(version))
   throw new Error("Expected a Letro prerelease version");
+const release = process.env.VITE_APP_VERSION || version;
+if (release !== version && release !== `${version}+${revision.slice(0, 9)}`)
+  throw new Error(
+    "The embedded release must match the package and source revision",
+  );
+writeFileSync(
+  "dist/call-build.json",
+  JSON.stringify(
+    {
+      version: 1,
+      release,
+      source_revision: revision,
+      sentry_url_prefix: "app:///element-call/assets",
+    },
+    null,
+    2,
+  ) + "\n",
+);
 rmSync("letro-packages", { recursive: true, force: true });
 mkdirSync("letro-packages", { recursive: true });
 cpSync("embedded/ios", "letro-packages/swift", { recursive: true });
@@ -24,7 +42,7 @@ const swift =
   "letro-packages/swift/Sources/EmbeddedElementCall/EmbeddedElementCall.swift";
 writeFileSync(
   swift,
-  readFileSync(swift, "utf8").replace('"0.0.0"', JSON.stringify(version)),
+  readFileSync(swift, "utf8").replace('"0.0.0"', JSON.stringify(release)),
 );
 cpSync("embedded/web", "letro-packages/web", { recursive: true });
 cpSync("dist", "letro-packages/web/dist", { recursive: true });

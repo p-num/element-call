@@ -147,6 +147,7 @@ export interface ActiveCallProps extends Omit<
   // TODO refactor those reasons into an enum
   onLeft: (
     reason: "user" | "timeout" | "decline" | "allOthersLeft" | "error",
+    history?: Promise<unknown>,
   ) => void;
 }
 
@@ -256,23 +257,21 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
         : autoLeaveWhenOthersLeft
           ? "incoming"
           : "group";
-    const leaveWithOutcome$ =
-      localUserId === null
-        ? vm.leave$
-        : observeCallOutcome({
-            scope,
-            client: props.client,
-            room: props.matrixRoom,
-            leave$: vm.leave$,
-            sentCallNotification$,
-            remoteMembers$: vm.remoteMembers$,
-            remoteAlertEventIds$: vm.remoteAlertEventIds$,
-            membershipsAtJoin: props.rtcSession.memberships,
-            localUserId,
-            callKind,
-          });
+    const leaveWithOutcome$ = observeCallOutcome({
+      scope,
+      client: props.client,
+      room: props.matrixRoom,
+      leave$: vm.leave$,
+      sentCallNotification$,
+      remoteMembers$: vm.remoteMembers$,
+      remoteAlertEventIds$: vm.remoteAlertEventIds$,
+      membershipsAtJoin: props.rtcSession.memberships,
+      invitationEventId: urlParams.invitationEventId,
+      localUserId,
+      callKind,
+    });
 
-    leaveWithOutcome$.pipe(scope.bind()).subscribe((reason) => {
+    leaveWithOutcome$.pipe(scope.bind()).subscribe(({ reason, history }) => {
       telemetry.end(
         reason === "timeout"
           ? "unanswered"
@@ -282,7 +281,7 @@ export const ActiveCall: FC<ActiveCallProps> = (props) => {
               ? "othersLeft"
               : "left",
       );
-      onLeft(reason);
+      onLeft(reason, history);
     });
 
     return (): void => {

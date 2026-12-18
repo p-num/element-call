@@ -375,6 +375,7 @@ const LoadedCallView: FC<LoadedProps> = ({
   const onLeft = useCallback(
     (
       reason: "timeout" | "user" | "allOthersLeft" | "decline" | "error",
+      history?: Promise<unknown>,
     ): void => {
       const sound =
         reason === "timeout" || reason === "decline" ? reason : "left";
@@ -411,6 +412,7 @@ const LoadedCallView: FC<LoadedProps> = ({
       void waitForCallCleanup(
         [audioPromise, posthogRequest],
         soundDurationMs,
+        history,
       ).then(async () => {
         if (
           !isPasswordlessUser &&

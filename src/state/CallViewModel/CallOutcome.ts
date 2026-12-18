@@ -135,6 +135,9 @@ export function buildCallOutcomeContent(
   return content;
 }
 
+// Only the legacy fallback compares local join time to server timestamps.
+const MAX_CLOCK_SKEW_MS = 5_000;
+
 const RTC_NOTIFICATION_EVENT_TYPES: ReadonlySet<string> = new Set([
   EventType.RTCNotification,
   "m.rtc.notification",
@@ -163,7 +166,11 @@ export function findIncomingInvitation(
     if (content?.notification_type !== "ring") continue;
 
     const eventTs = event.getTs();
-    if (!Number.isFinite(eventTs) || eventTs <= 0 || eventTs > referenceTimeMs)
+    if (
+      !Number.isFinite(eventTs) ||
+      eventTs <= 0 ||
+      eventTs > referenceTimeMs + MAX_CLOCK_SKEW_MS
+    )
       continue;
     if (referenceTimeMs - eventTs > MAX_RELATED_NOTIFICATION_AGE_MS) continue;
 
