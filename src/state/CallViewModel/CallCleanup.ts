@@ -11,8 +11,11 @@ import { logger } from "matrix-js-sdk/lib/logger";
 export async function waitForCallCleanup(
   operations: readonly (Promise<unknown> | undefined)[],
   expectedDurationMs = 0,
+  history?: Promise<unknown>,
 ): Promise<void> {
-  const pending = operations.filter((operation) => operation !== undefined);
+  const pending = [...operations, history].filter(
+    (operation) => operation !== undefined,
+  );
   const completion = Promise.allSettled(pending).then((results) => {
     for (const result of results) {
       if (result.status === "rejected")
@@ -24,8 +27,12 @@ export async function waitForCallCleanup(
     await Promise.race([
       completion,
       new Promise<void>((resolve) => {
-        // Allow the buffered sound to finish, with a bounded scheduling grace period.
-        deadline = setTimeout(resolve, expectedDurationMs + 1_000);
+        // Media has already left. Keep the widget bridge available for a slow
+        // encrypted write even when there is no exit sound.
+        deadline = setTimeout(
+          resolve,
+          history ? 2_000 : expectedDurationMs + 1_000,
+        );
       }),
     ]);
   } finally {

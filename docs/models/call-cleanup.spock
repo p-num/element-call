@@ -1,0 +1,46 @@
+const CLOSE_EARLY: Bool;
+const IGNORE_DEADLINE: Bool;
+
+struct Bridge {
+    delivered: Bool,
+    deadline: Bool,
+    closed: Bool,
+}
+
+impl Bridge {
+    action init() -> Bridge {
+        Self { delivered: false, deadline: false, closed: CLOSE_EARLY }
+    }
+
+    action next(self) -> Bridge {
+        require !self.closed;
+        any {
+            Self { ..self, delivered: true, closed: true },
+            Self { ..self, deadline: true, closed: !IGNORE_DEADLINE }
+        }
+    }
+
+    fn allows_delivery(self) -> Bool { self.closed ==> (self.delivered || self.deadline) }
+    fn bounded(self) -> Bool { self.deadline ==> self.closed }
+}
+
+model after_media_left {
+    const CLOSE_EARLY = false;
+    const IGNORE_DEADLINE = false;
+    init = Bridge::init;
+    next = Bridge::next;
+    invariants = [Bridge::allows_delivery, Bridge::bounded];
+    deadlock = false;
+}
+
+model destroy_before_send {
+    ..after_media_left;
+    const CLOSE_EARLY = true;
+    expect = invariant(Bridge::allows_delivery);
+}
+
+model wait_without_limit {
+    ..after_media_left;
+    const IGNORE_DEADLINE = true;
+    expect = invariant(Bridge::bounded);
+}

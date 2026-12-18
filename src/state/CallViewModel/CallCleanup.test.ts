@@ -10,6 +10,31 @@ import { describe, expect, it, vi } from "vitest";
 import { waitForCallCleanup } from "./CallCleanup";
 
 describe("optional call cleanup", () => {
+  it.each([750, 2_000])(
+    "keeps a silent widget alive for the write or its deadline (%i ms)",
+    async (duration) => {
+      vi.useFakeTimers();
+      try {
+        const history = Promise.withResolvers<void>();
+        const close = vi.fn();
+        const cleanup = waitForCallCleanup(
+          [undefined],
+          0,
+          history.promise,
+        ).then(close);
+        await vi.advanceTimersByTimeAsync(duration - 1);
+        expect(close).not.toHaveBeenCalled();
+        if (duration < 2_000) history.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        await cleanup;
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("waits for a short sound naturally and clears its deadline", async () => {
     vi.useFakeTimers();
     try {

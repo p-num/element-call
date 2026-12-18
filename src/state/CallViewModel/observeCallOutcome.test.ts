@@ -7,7 +7,7 @@ Please see LICENSE in the repository root for full details.
 
 import { EventType } from "matrix-js-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BehaviorSubject, firstValueFrom, Subject, toArray } from "rxjs";
+import { BehaviorSubject, firstValueFrom, map, Subject, toArray } from "rxjs";
 
 import { testScope } from "../../utils/test";
 import { observeCallOutcome } from "./observeCallOutcome";
@@ -53,6 +53,39 @@ afterEach(() => {
 });
 
 describe("observeCallOutcome", () => {
+  it("uses the selected invitation despite missing sync, a rotated membership and a redial", () => {
+    const scope = testScope();
+    const leave$ = new Subject<"user">();
+    const sendEvent = vi.fn().mockResolvedValue({ event_id: "$outcome" });
+    const events: CallOutcomeTimelineEvent[] = [];
+    observeCallOutcome({
+      scope,
+      client: { sendEvent },
+      room: {
+        roomId: "!r:example.org",
+        getLiveTimeline: () => ({ getEvents: () => events }),
+      },
+      invitationEventId: "$selected",
+      membershipsAtJoin: [{ eventId: "$updated", userId: "@peer:example.org" }],
+      leave$,
+      sentCallNotification$: new BehaviorSubject(null),
+      remoteMembers$: new BehaviorSubject([{ userId: "@peer:example.org" }]),
+      localUserId: "@me:example.org",
+      callKind: "incoming",
+    }).subscribe();
+    events.push(mockTimelineNotification({ id: "$redial" }));
+    leave$.next("user");
+    expect(sendEvent).toHaveBeenCalledWith(
+      "!r:example.org",
+      CALL_OUTCOME_EVENT_TYPE,
+      expect.objectContaining({
+        outcome: "answered",
+        "m.relates_to": expect.objectContaining({ event_id: "$selected" }),
+      }),
+    );
+    scope.end();
+  });
+
   it("leaves once while the history send is still pending", () => {
     const scope = testScope();
     const leave$ = new Subject<"user" | "timeout">();
@@ -80,7 +113,9 @@ describe("observeCallOutcome", () => {
     leave$.next("user");
     leave$.next("timeout");
 
-    expect(onLeft.mock.calls).toEqual([["user"]]);
+    expect(onLeft.mock.calls).toEqual([
+      [{ reason: "user", history: expect.any(Promise) }],
+    ]);
     expect(sendEvent).toHaveBeenCalledExactlyOnceWith(
       "!dm:example.org",
       CALL_OUTCOME_EVENT_TYPE,
@@ -161,7 +196,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$,
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     leave$.next("user");
@@ -203,7 +241,12 @@ describe("observeCallOutcome", () => {
       callKind: "outgoing",
     });
 
-    const reasonsPromise = firstValueFrom(reasons$.pipe(toArray()));
+    const reasonsPromise = firstValueFrom(
+      reasons$.pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
+    );
 
     remoteMembers$.next([{ userId: "@alice:example.org" }]);
     vi.setSystemTime(new Date("2023-11-14T22:13:21.200Z"));
@@ -250,7 +293,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
         localUserId: "@me:example.org",
         callKind: "group",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     leave$.next("user");
@@ -282,7 +328,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     leave$.next("user");
@@ -321,7 +370,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$,
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     vi.setSystemTime(new Date("2023-11-14T22:13:25.000Z"));
@@ -370,7 +422,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$,
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     vi.setSystemTime(new Date("2023-11-14T22:13:30.000Z"));
@@ -431,7 +486,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
         localUserId: "@me:example.org",
         callKind: "incoming",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     vi.setSystemTime(sessionStart + 5_000);
@@ -474,7 +532,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject([{ userId: "@alice:example.org" }]),
         localUserId: "@me:example.org",
         callKind: "incoming",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     // 45 minutes later (well past the 90s ring lifetime)
@@ -523,7 +584,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     leave$.next("decline");
@@ -559,7 +623,10 @@ describe("observeCallOutcome", () => {
         remoteAlertEventIds$,
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     remoteAlertEventIds$.next(new Set(["$notify"]));
@@ -607,7 +674,10 @@ describe("observeCallOutcome", () => {
         remoteAlertEventIds$,
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     leave$.next("timeout");
@@ -649,7 +719,10 @@ describe("observeCallOutcome", () => {
         remoteMembers$: new BehaviorSubject<Array<{ userId: string }>>([]),
         localUserId: "@me:example.org",
         callKind: "outgoing",
-      }).pipe(toArray()),
+      }).pipe(
+        map(({ reason }) => reason),
+        toArray(),
+      ),
     );
 
     leave$.next("timeout");

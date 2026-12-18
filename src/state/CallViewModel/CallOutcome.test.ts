@@ -251,6 +251,14 @@ describe("findIncomingInvitation", () => {
     ).toBeNull();
   });
 
+  it("allows a modest server clock lead in a legacy widget", () => {
+    const event = timelineEvent({ id: "$fast", ts: now + 500 });
+    const room = { getLiveTimeline: () => ({ getEvents: () => [event] }) };
+    expect(findIncomingInvitation(room, "@me:example.org", now)?.eventId).toBe(
+      "$fast",
+    );
+  });
+
   it("does not guess between overlapping incoming rings", () => {
     const room = {
       getLiveTimeline: () => ({
@@ -276,7 +284,7 @@ describe("findIncomingInvitation", () => {
             ts: now - 25_000,
           }),
           timelineEvent({ id: "$latest", ts: now - 10_000 }),
-          timelineEvent({ id: "$future", ts: now + 1 }),
+          timelineEvent({ id: "$future", ts: now + 5_001 }),
           timelineEvent({
             sender: "@me:example.org",
             id: "$mine",

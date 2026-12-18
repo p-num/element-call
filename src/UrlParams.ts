@@ -69,6 +69,8 @@ export interface UrlProperties {
    * is also not validated, where it is in useRoomIdentifier().
    */
   roomId: string | null;
+  /** The invitation selected by the embedding host for this incoming call. */
+  invitationEventId: string | null;
   /**
    * The user's ID (only used in matryoshka mode).
    */
@@ -266,6 +268,7 @@ export const componentProperties: UrlProperties = {
   parentUrl: null,
   isWidget: false,
   roomId: null,
+  invitationEventId: null,
   userId: null,
   displayName: null,
   deviceId: null,
@@ -333,6 +336,7 @@ export const computeUrlParams = (search = "", hash = ""): UrlParams => {
     // what would we do if it were invalid? If the widget API says that's what
     // the room ID is, then that's what it is.
     roomId: parser.getParam("roomId"),
+    invitationEventId: isWidget ? parser.getParam("invitationEventId") : null,
     password: parser.getParam("password"),
     userId: isWidget ? parser.getParam("userId") : null,
     displayName: parser.getParam("displayName"),
@@ -405,6 +409,7 @@ export const computeUrlParams = (search = "", hash = ""): UrlParams => {
       "posthogApiKey",
       "sentryDsn",
       "roomId",
+      "invitationEventId",
       "userId",
       "displayName",
       "deviceId",

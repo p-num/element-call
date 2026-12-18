@@ -530,11 +530,22 @@ describe("UrlParams", () => {
       );
     });
 
+    it("keeps an encoded incoming invitation scoped to the embedding host", () => {
+      const query = "invitationEventId=%24call%2B%2F%3D";
+      expect(
+        computeUrlParams(
+          "",
+          "#?widgetId=w1&parentUrl=https://host.example&" + query,
+        ).invitationEventId,
+      ).toBe("$call+/=");
+      expect(computeUrlParams("?" + query).invitationEventId).toBeNull();
+    });
+
     it("redacts sensitive credentials and PII before logging URL properties", () => {
       const spy = vi.spyOn(logger, "info");
       computeUrlParams(
         "",
-        "#?widgetId=w1&parentUrl=https://host.example&password=secret-pass&posthogUserId=ph-user-123&posthogApiKey=phc_secretkey&sentryDsn=https://key@sentry.example/1&roomId=!secretroom:example.org&userId=@alice:example.org&displayName=Alice%20Secret&deviceId=DEVSECRET",
+        "#?widgetId=w1&parentUrl=https://host.example&password=secret-pass&posthogUserId=ph-user-123&posthogApiKey=phc_secretkey&sentryDsn=https://key@sentry.example/1&roomId=!secretroom:example.org&invitationEventId=%24private&userId=@alice:example.org&displayName=Alice%20Secret&deviceId=DEVSECRET",
       );
       expect(spy).toHaveBeenCalled();
       const loggedArgs = spy.mock.calls.at(-1)!;
@@ -545,6 +556,7 @@ describe("UrlParams", () => {
         posthogApiKey: "<redacted>",
         sentryDsn: "<redacted>",
         roomId: "<redacted>",
+        invitationEventId: "<redacted>",
         userId: "<redacted>",
         displayName: "<redacted>",
         deviceId: "<redacted>",
