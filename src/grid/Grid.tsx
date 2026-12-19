@@ -464,9 +464,15 @@ export function Grid<
     if (!tile) return;
 
     const minX = tile.dragBounds.x;
-    const maxX = Math.max(minX, tile.dragBounds.x + tile.dragBounds.width - tile.width);
+    const maxX = Math.max(
+      minX,
+      tile.dragBounds.x + tile.dragBounds.width - tile.width,
+    );
     const minY = tile.dragBounds.y;
-    const maxY = Math.max(minY, tile.dragBounds.y + tile.dragBounds.height - tile.height);
+    const maxY = Math.max(
+      minY,
+      tile.dragBounds.y + tile.dragBounds.height - tile.height,
+    );
     const clampedX = Math.min(maxX, Math.max(minX, tileX));
     const clampedY = Math.min(maxY, Math.max(minY, tileY));
     const spanX = maxX - minX;
@@ -633,18 +639,20 @@ export function Grid<
           Slot={Slot}
         />
       </LayoutContext>
-      {tileTransitions((spring, { id, model, onDrag, onTap, width, height }) => (
-        <TileWrapper
-          key={id}
-          id={id}
-          onDrag={onDrag || onTap ? onTileDragRef : null}
-          targetWidth={width}
-          targetHeight={height}
-          model={model}
-          Tile={Tile}
-          {...spring}
-        />
-      ))}
+      {tileTransitions(
+        (spring, { id, model, onDrag, onTap, width, height }) => (
+          <TileWrapper
+            key={id}
+            id={id}
+            onDrag={onDrag || onTap ? onTileDragRef : null}
+            targetWidth={width}
+            targetHeight={height}
+            model={model}
+            Tile={Tile}
+            {...spring}
+          />
+        ),
+      )}
     </div>
   );
 }

@@ -70,16 +70,34 @@ describe("TileWrapper", () => {
     const origRemove = HTMLElement.prototype.removeEventListener;
     const addSpy = vi
       .spyOn(HTMLElement.prototype, "addEventListener")
-      .mockImplementation(function (this: HTMLElement, type: string, listener: any, options?: any) {
-        if (type === "pointerdown" || type === "mousedown" || type === "touchstart") {
+      .mockImplementation(function (
+        this: HTMLElement,
+        type: string,
+        listener: any,
+        options?: any,
+      ) {
+        if (
+          type === "pointerdown" ||
+          type === "mousedown" ||
+          type === "touchstart"
+        ) {
           boundNodes.push(this);
         }
         return origAdd.call(this, type, listener, options);
       });
     const removeSpy = vi
       .spyOn(HTMLElement.prototype, "removeEventListener")
-      .mockImplementation(function (this: HTMLElement, type: string, listener: any, options?: any) {
-        if (type === "pointerdown" || type === "mousedown" || type === "touchstart") {
+      .mockImplementation(function (
+        this: HTMLElement,
+        type: string,
+        listener: any,
+        options?: any,
+      ) {
+        if (
+          type === "pointerdown" ||
+          type === "mousedown" ||
+          type === "touchstart"
+        ) {
           unboundNodes.push(this);
         }
         return origRemove.call(this, type, listener, options);

@@ -111,7 +111,10 @@ export class IOSControlledAudioOutput implements MediaDevice<
       (available, preferredId) => {
         if (preferredId !== undefined) {
           const preferredLabel = available.get(preferredId);
-          if (preferredId === EARPIECE_CONFIG_ID || preferredLabel?.type === "earpiece") {
+          if (
+            preferredId === EARPIECE_CONFIG_ID ||
+            preferredLabel?.type === "earpiece"
+          ) {
             this.preferredRouteType = "earpiece";
           } else if (preferredLabel?.type === "speaker") {
             this.preferredRouteType = "speaker";
