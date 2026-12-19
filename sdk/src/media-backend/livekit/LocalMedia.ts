@@ -63,9 +63,12 @@ const hardwareBusyRetryDelaysMs = [300, 900, 1800] as const;
 
 function isTransientHardwareBusyError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const name = "name" in error && typeof error.name === "string" ? error.name : "";
+  const name =
+    "name" in error && typeof error.name === "string" ? error.name : "";
   const message =
-    "message" in error && typeof error.message === "string" ? error.message : "";
+    "message" in error && typeof error.message === "string"
+      ? error.message
+      : "";
   if (name === "NotAllowedError" || name === "SecurityError") return false;
   return (
     name === "NotReadableError" ||

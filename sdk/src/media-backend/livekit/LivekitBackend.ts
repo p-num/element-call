@@ -362,7 +362,8 @@ function observeAudioPlaybackRecovery(
     // without flipping `room.canPlaybackAudio` to false.
     if (force && room.remoteParticipants) {
       for (const participant of room.remoteParticipants.values()) {
-        for (const pub of participant.audioTrackPublications?.values?.() ?? []) {
+        for (const pub of participant.audioTrackPublications?.values?.() ??
+          []) {
           const elements = pub.track?.attachedElements ?? [];
           for (const el of elements) {
             if (el instanceof HTMLAudioElement && !el.muted) {
