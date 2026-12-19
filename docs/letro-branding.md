@@ -69,6 +69,10 @@ Letro light host theme; the shared Call bundle provides both appearances.
 | Screen sharing with handset audio                   | visible media tiles and the loudspeaker toggle           |
 | Login, register, header and footer                  | brand-selected wordmark and accessible product name      |
 
+In the [handset example](images/handset/handset.png), the speaker button has
+an outline. In the [speakerphone example](images/handset/speakerphone.png),
+the button is filled. Both examples use a simulated screen share.
+
 Do not infer call or device correctness from a color/token test. Capture the
 above states on iOS, Android and Web, in both appearances and high contrast.
 Include keyboard focus, disabled controls, camera/microphone denial, reconnect,
