@@ -34,11 +34,7 @@ import { type ViewModel } from "../state/ViewModel";
 import { useBehavior } from "../useBehavior";
 import { type LayoutSwitchViewModel } from "../state/LayoutSwitchViewModel";
 import { LayoutSwitch } from "../room/LayoutSwitch";
-
-export interface AudioOutputSwitcher {
-  targetOutput: string;
-  switch: () => void;
-}
+import { type AudioOutputSwitcher } from "../state/CallViewModel/CallViewModel";
 
 /**
  * The Snapshot combines all fields required to populate the view.
@@ -262,14 +258,14 @@ export const CallFooter: FC<FooterProps> = ({
     );
   }
 
-  // In this PR we just move the button to the bottom bar. We do not yet update its appearance
   const audioOutputButton = useMemo(() => {
     if (audioOutputSwitcher === undefined) return null;
     return (
       <LoudspeakerButton
+        key="audio-output"
         size={buttonSize}
         onClick={() => audioOutputSwitcher.switch()}
-        loudspeakerModeEnabled={audioOutputSwitcher.targetOutput === "earpiece"}
+        loudspeakerModeEnabled={audioOutputSwitcher.currentOutput === "speaker"}
       />
     );
   }, [audioOutputSwitcher, buttonSize]);

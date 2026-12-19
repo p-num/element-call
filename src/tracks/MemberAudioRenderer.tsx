@@ -42,25 +42,14 @@ export const MemberAudioRenderer: FC<MemberAudioRendererProps> = ({
   members,
   muted,
 }) => {
-  // This component is also (in addition to the "only play audio for session
-  // members" logic above) responsible for mimicking earpiece audio on iPhones.
-  // The Safari audio devices enumeration does not expose an earpiece audio device.
-  // We alternatively use the audioContext pan node to only use one of the stereo channels.
-
-  // This component does get additionally complicated because of a Safari bug.
-  // (see: https://bugs.webkit.org/show_bug.cgi?id=251532
-  // and the related issues: https://bugs.webkit.org/show_bug.cgi?id=237878
-  // and https://bugs.webkit.org/show_bug.cgi?id=231105)
-  //
-  // AudioContext gets stopped if the webview gets moved into the background.
-  // Once the phone is in standby audio playback will stop.
-  // So we can only use the pan trick only works is the phone is not in standby.
-  // If earpiece mode is not used we do not use audioContext to allow standby playback.
-  // shouldUseAudioContext is set to false if stereoPan === 0 to allow standby bluetooth playback.
-
   const ownerDocument = useRootElement().ownerDocument;
   const { pan: stereoPan, volume: volumeFactor } = useEarpieceAudioConfig();
   const shouldUseAudioContext = stereoPan !== 0;
+
+  // WebKit can interrupt handset audio on lock when the session type is auto.
+  useEffect(() => {
+    if (shouldUseAudioContext) return acquireHandsetSession(ownerDocument);
+  }, [ownerDocument, shouldUseAudioContext]);
 
   // initialize the potentially used audio context.
   const [audioContext, setAudioContext] = useState<AudioContext | undefined>(
@@ -96,6 +85,42 @@ export const MemberAudioRenderer: FC<MemberAudioRendererProps> = ({
     </div>
   );
 };
+
+const handsetSessions = new WeakMap<object, { users: number }>();
+
+function acquireHandsetSession(
+  ownerDocument: Document,
+): (() => void) | undefined {
+  try {
+    const host = ownerDocument.defaultView?.navigator;
+    if (!host || !("audioSession" in host)) return;
+    const session = host.audioSession;
+    if (!session || typeof session !== "object" || !("type" in session)) return;
+
+    const lease = handsetSessions.get(session) ?? { users: 0 };
+    if (lease.users === 0) {
+      if (session.type !== "auto") return;
+      session.type = "play-and-record";
+      if (session.type !== "play-and-record") return;
+      handsetSessions.set(session, lease);
+    }
+    lease.users++;
+
+    return (): void => {
+      lease.users--;
+      if (lease.users !== 0) return;
+      handsetSessions.delete(session);
+      try {
+        if (session.type === "play-and-record") session.type = "auto";
+      } catch {
+        // The document may already be gone during teardown.
+      }
+    };
+  } catch {
+    // Web Audio still works in the foreground if the request is denied.
+    return;
+  }
+}
 
 interface AudioPlugins {
   context: AudioContext | undefined;

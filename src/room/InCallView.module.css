@@ -94,8 +94,6 @@ nothing in the window can be tapped, so the tile's buttons go too. */
   text-overflow: ellipsis;
 }
 
-/* Always floats above tiles, EarpieceOverlay (z-index: 1), and call footer (z-index: 2)
-so hold/interruption status is unmistakable on both voice (earpiece) and video calls. */
 .interruptionBanner {
   position: fixed;
   z-index: calc(var(--call-view-header-footer-layer) + 1);

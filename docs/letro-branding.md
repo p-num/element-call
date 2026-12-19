@@ -66,7 +66,7 @@ Letro light host theme; the shared Call bundle provides both appearances.
 | Active call, participant tiles and speaking         | tile, text, speaking ring, avatar palette                |
 | Controls and focus                                  | action backgrounds, icon/on-accent pairs, focus border   |
 | Menus, dialogs, errors and device selection         | surface, elevated, text, status and destructive tokens   |
-| Screen sharing and earpiece overlay                 | existing control/overlay tokens and call lifecycle       |
+| Screen sharing with handset audio                   | visible media tiles and the loudspeaker toggle           |
 | Login, register, header and footer                  | brand-selected wordmark and accessible product name      |
 
 Do not infer call or device correctness from a color/token test. Capture the

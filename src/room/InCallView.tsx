@@ -106,7 +106,6 @@ import { interruptionLabel } from "../tile/MediaView";
 import { platform } from "../Platform";
 import { muteAllAudio$ } from "../state/MuteAllAudioModel.ts";
 import { useMediaDevices } from "../MediaDevicesContext.ts";
-import { EarpieceOverlay } from "./EarpieceOverlay.tsx";
 import {
   useAppBarHidden,
   useAppBarSecondaryButton,
@@ -447,8 +446,6 @@ export const InCallView: FC<InCallViewProps> = ({
   const showModals = useBehavior(vm.showModals$);
   const settingsOpen = useBehavior(vm.settingsOpen$);
   const setSettingsOpen = useBehavior(vm.setSettingsOpen$);
-  const earpieceMode = useBehavior(vm.earpieceMode$);
-  const audioOutputSwitcher = useBehavior(vm.audioOutputSwitcher$);
 
   const fatalCallError = useBehavior(vm.fatalError$);
   // Stop the rendering and throw for the error boundary
@@ -607,16 +604,7 @@ export const InCallView: FC<InCallViewProps> = ({
   // give way to one line of status over the call.
   const compactPip = layout.type === "pip" && platform !== "desktop";
 
-  const earpieceOverlay = (
-    <EarpieceOverlay
-      show={earpieceMode && !reconnecting && !compactPip}
-      onBackToVideoPressed={audioOutputSwitcher?.switch}
-    />
-  );
-
-  // If the reconnecting toast or earpiece overlay obscures the media tiles, we
-  // need to remove them from the accessibility tree and block focus.
-  const contentObscured = !compactPip && (reconnecting || earpieceMode);
+  const contentObscured = !compactPip && reconnecting;
 
   const activeInterruption: {
     kind: "interrupted" | "resuming" | "unavailable";
@@ -929,7 +917,6 @@ export const InCallView: FC<InCallViewProps> = ({
       <RingingAudioRenderer vm={ringingVm} muted={muteAllAudio} />
       {compactPip ? pipStatus : reconnectingToast}
       {screenShareToast}
-      {earpieceOverlay}
       {interruptionBanner}
       <ReactionsOverlay vm={vm} />
       {footer}

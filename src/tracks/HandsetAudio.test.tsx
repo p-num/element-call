@@ -1,5 +1,12 @@
 /* Copyright 2026 p-num. SPDX-License-Identifier: AGPL-3.0-only */
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { BehaviorSubject } from "rxjs";
 import {
@@ -13,6 +20,7 @@ import { type AudioMediaTrack } from "@element-hq/matrixrtc-sdk";
 import { ObservableScope } from "../../sdk/src/reactive/ObservableScope";
 import { createLivekitMediaTrack } from "../../sdk/src/media-backend/livekit/LivekitMediaTrack";
 import { MemberAudioRenderer } from "./MemberAudioRenderer";
+import { RootElementProvider } from "../RootElementContext";
 import { mockRTCMember, mockRtcMembership } from "../utils/test";
 
 const route = vi.hoisted(() => ({ earpiece: true }));
@@ -119,6 +127,100 @@ test("two remote tracks have independent gains and panners", () => {
   expect(second.source.disconnect).not.toHaveBeenCalled();
   expect(call.peers[1].track.attachedElements).toHaveLength(0);
   call.end();
+});
+
+test("only the handset requests background audio and keeps it while hidden", () => {
+  const { root, view, session, writes } = audioSessionHost();
+  route.earpiece = false;
+  const call = setup(2, root);
+  expect(writes).not.toHaveBeenCalled();
+
+  route.earpiece = true;
+  call.rerender(call.view());
+  expect(session.type).toBe("play-and-record");
+  vi.spyOn(view.document, "hidden", "get").mockReturnValue(true);
+  view.document.dispatchEvent(new view.Event("visibilitychange"));
+  call.rerender(call.view());
+  expect(writes.mock.calls).toEqual([["play-and-record"]]);
+  expect(session.type).toBe("play-and-record");
+
+  route.earpiece = false;
+  call.rerender(call.view());
+  expect(session.type).toBe("auto");
+  call.end();
+  expect(writes.mock.calls).toEqual([["play-and-record"], ["auto"]]);
+});
+
+test("only the last handset renderer releases a shared audio session", () => {
+  const { root, session, writes } = audioSessionHost();
+  const first = setup(1, root);
+  const second = setup(1, root);
+  first.end();
+  expect(session.type).toBe("play-and-record");
+  second.end();
+  expect(writes.mock.calls).toEqual([["play-and-record"], ["auto"]]);
+});
+
+test.each(["playback", "play-and-record"])(
+  "the handset leaves the host's explicit %s session alone",
+  (type) => {
+    const { root, writes } = audioSessionHost(type);
+    setup(1, root).end();
+    expect(writes).not.toHaveBeenCalled();
+  },
+);
+
+test("leaving the handset preserves a new host audio session type", () => {
+  const { root, session, writes } = audioSessionHost();
+  const call = setup(1, root);
+  session.type = "playback";
+  call.end();
+  expect(writes.mock.calls).toEqual([["play-and-record"]]);
+  expect(session.type).toBe("playback");
+});
+
+test.each(["missing", "inaccessible"])(
+  "handset playback works when the audio session API is %s",
+  (availability) => {
+    const { root, view } = audioSessionHost();
+    Object.defineProperty(view.navigator, "audioSession", {
+      get() {
+        if (availability === "inaccessible") throw new Error("denied");
+        return undefined;
+      },
+    });
+    const call = setup(1, root);
+    expect(graph(Context.instances[0]).handsetGain.gain.value).toBe(0.1);
+    expect(call.peers[0].track.attachedElements).toHaveLength(0);
+    call.end();
+  },
+);
+
+test.each(["denied", "ignored"])(
+  "handset playback keeps host control when a session request is %s",
+  (result) => {
+    const { root, session, writes } = audioSessionHost();
+    writes.mockImplementationOnce(() => {
+      if (result === "denied") throw new Error("denied");
+    });
+    const call = setup(1, root);
+    expect(graph(Context.instances[0]).handsetGain.gain.value).toBe(0.1);
+    expect(call.peers[0].track.attachedElements).toHaveLength(0);
+    session.type = "play-and-record";
+    call.end();
+    expect(writes.mock.calls).toEqual([["play-and-record"]]);
+  },
+);
+
+test("handset teardown survives a rejected audio session reset", () => {
+  const { root, writes } = audioSessionHost();
+  const call = setup(1, root);
+  writes.mockImplementationOnce(() => {
+    throw new Error("denied");
+  });
+  call.end();
+  expect(writes.mock.calls).toEqual([["play-and-record"], ["auto"]]);
+  expect(Context.instances[0].close).toHaveBeenCalledOnce();
 });
 
 test("foreground restoration resumes the handset context without HTML playback", () => {
@@ -326,7 +428,32 @@ function remoteTrack(id: string): RemoteAudioTrack {
     {} as RTCRtpReceiver,
   );
 }
-function setup(count = 1) {
+
+function audioSessionHost(type = "auto") {
+  const frame = document.createElement("iframe");
+  document.body.appendChild(frame);
+  onTestFinished(() => frame.remove());
+  const view = frame.contentDocument?.defaultView;
+  if (!view) throw new Error("The audio session test needs a frame window");
+  const session = { type };
+  const writes = vi.fn((value: string) => {
+    session.type = value;
+  });
+  Object.defineProperty(view.navigator, "audioSession", {
+    configurable: true,
+    value: {
+      get type() {
+        return session.type;
+      },
+      set type(value: string) {
+        writes(value);
+      },
+    },
+  });
+  return { root: view.document.body, view, session, writes };
+}
+
+function setup(count = 1, root: HTMLElement | null = null) {
   const room = new Room({ webAudioMix: false });
   const scope = new ObservableScope();
   const peers = Array.from({ length: count }, (_, index) => {
@@ -367,7 +494,11 @@ function setup(count = 1) {
       muted={muted}
     />
   );
-  const screen = render(view());
+  const screen = render(view(), {
+    wrapper: ({ children }) => (
+      <RootElementProvider value={root}>{children}</RootElementProvider>
+    ),
+  });
   return {
     ...screen,
     peers,

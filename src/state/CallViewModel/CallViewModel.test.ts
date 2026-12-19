@@ -1,5 +1,6 @@
 /*
 Copyright 2025 Element Creations Ltd.
+Copyright 2026 Element Creations Ltd.
 Copyright 2024 New Vector Ltd.
 
 SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
@@ -32,7 +33,6 @@ import {
   mockRemoteParticipant,
   withTestScheduler,
   mockRtcMembership,
-  testScope,
 } from "../../utils/test.ts";
 import { E2eeType } from "../../e2ee/e2eeType.ts";
 import {
@@ -55,7 +55,8 @@ import {
   localRtcMemberDevice2,
 } from "../../utils/test-fixtures.ts";
 import {
-  MediaDevices,
+  type AudioOutputDeviceLabel,
+  type MediaDevices,
   type SelectedAudioOutputDevice,
 } from "../MediaDevices.ts";
 import { getValue } from "../../utils/observable.ts";
@@ -1685,37 +1686,47 @@ describe.each(modes)("CallViewModel (%s mode)", (mode) => {
     );
   });
 
-  it.skip("audio output changes when toggling earpiece mode", () => {
-    withTestScheduler(({ schedule, expectObservable }) => {
-      const devices = new MediaDevices(testScope(), {
-        controlledAudioDevices: true,
-      });
-
-      window.controls.setAvailableAudioDevices([
-        { id: "speaker", name: "Speaker", isSpeaker: true },
-        { id: "earpiece", name: "Handset", isEarpiece: true },
-        { id: "headphones", name: "Headphones" },
-      ]);
-      window.controls.setAudioDevice("headphones");
-
-      const toggleInputMarbles = "         -aaa";
-      const expectedEarpieceModeMarbles = "n-yn";
-      const expectedTargetStateMarbles = " sese";
-
-      withCallViewModel({ mediaDevices: devices }, (vm) => {
-        schedule(toggleInputMarbles, {
-          a: () => getValue(vm.audioOutputSwitcher$)?.switch(),
-        });
-        expectObservable(vm.earpieceMode$).toBe(
-          expectedEarpieceModeMarbles,
-          yesNo,
-        );
-        expectObservable(
-          vm.audioOutputSwitcher$.pipe(
-            map((switcher) => switcher?.targetOutput),
+  it("keeps the shared screen and participants in view across handset changes", () => {
+    withTestScheduler(({ behavior, expectObservable }) => {
+      const mediaDevices = mockMediaDevices({
+        audioOutput: {
+          available$: constant(
+            new Map<string, AudioOutputDeviceLabel>([
+              ["speaker", { type: "speaker" }],
+              ["earpiece", { type: "earpiece" }],
+            ]),
           ),
-        ).toBe(expectedTargetStateMarbles, { s: "speaker", e: "earpiece" });
+          selected$: behavior("ses", {
+            s: { id: "speaker", virtualEarpiece: false },
+            e: { id: "earpiece", virtualEarpiece: false },
+          }),
+          select: vi.fn(),
+        },
       });
+
+      withCallViewModel(
+        {
+          mediaDevices,
+          remoteParticipants$: constant([aliceParticipant]),
+          rtcMembers$: constant([localRtcMember, aliceRtcMember]),
+          sharingScreen: new Map([[aliceParticipant, constant(true)]]),
+          windowSize$: constant({ width: 390, height: 844 }),
+        },
+        (vm) => {
+          expectObservable(
+            vm.audioOutputSwitcher$.pipe(
+              map((output) => output?.currentOutput),
+            ),
+          ).toBe("ses", { s: "speaker", e: "earpiece" });
+          expectObservable(summarizeLayout$(vm.layout$)).toBe("a", {
+            a: {
+              type: "spotlight-portrait",
+              spotlight: [`${aliceId}:0:screen-share`],
+              grid: [`${localId}:0`, `${aliceId}:0`],
+            },
+          });
+        },
+      );
     });
   });
 });
