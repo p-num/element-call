@@ -1,5 +1,6 @@
 /*
 Copyright 2025 Element Creations Ltd.
+Copyright 2026 Element Creations Ltd.
 
 SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
@@ -51,17 +52,10 @@ test("@mobile Start a new call then leave and show the feedback screen", async (
 });
 
 mobileTest(
-  "Test earpiece overlay in controlledAudioDevices mode",
-  async ({ asMobile, browser }) => {
+  "Handset audio keeps the other caller and their screen share accessible",
+  async ({ asMobile, page: guestPage }) => {
     const { creatorPage, inviteLink } = asMobile;
-
-    // ========
-    // ACT: The other user use the invite link to join the call as a guest
-    // ========
-    const guestInviteeContext = await browser.newContext({
-      reducedMotion: "reduce",
-    });
-    const guestPage = await guestInviteeContext.newPage();
+    await guestPage.emulateMedia({ reducedMotion: "reduce" });
     await guestPage.goto(inviteLink + "&controlledAudioDevices=true");
 
     await guestPage.getByTestId("joincall_displayName").fill("Invitee");
@@ -69,23 +63,12 @@ mobileTest(
     await guestPage.getByTestId("joincall_joincall").click();
     await guestPage.getByTestId("lobby_joinCall").click();
 
-    // ========
-    // ASSERT: check that there are two members in the call
-    // ========
-
-    // There should be two participants now
-    await expect(
-      guestPage.getByTestId("roomHeader_participants_count"),
-    ).toContainText("2");
-    await expect(guestPage.getByTestId("videoTile")).toHaveCount(2);
-
-    // Same in creator page
-    await expect(
-      creatorPage.getByTestId("roomHeader_participants_count"),
-    ).toContainText("2");
-    await expect(creatorPage.getByTestId("videoTile")).toHaveCount(2);
-
-    // TEST: control audio devices from the invitee page
+    for (const page of [guestPage, creatorPage]) {
+      await expect(
+        page.getByTestId("roomHeader_participants_count"),
+      ).toHaveText("2");
+      await expect(page.getByTestId("videoTile")).toHaveCount(2);
+    }
 
     await guestPage.evaluate(() => {
       window.controls.setAvailableAudioDevices([
@@ -95,24 +78,38 @@ mobileTest(
       ]);
     });
 
-    // Open settings to select earpiece
     await guestPage.getByRole("button", { name: "Settings" }).click();
     await guestPage
       .getByRole("radio", { name: "Handset", exact: true })
       .click();
+    await guestPage.keyboard.press("Escape");
 
-    // dismiss settings
-    await guestPage.locator("#root").press("Escape");
-
-    await guestPage.pause();
-    await expect(
-      guestPage.getByRole("heading", { name: "Handset Mode" }),
-    ).toBeVisible();
-    await expect(
-      guestPage.getByRole("button", { name: "Back to Speaker Mode" }),
-    ).toBeVisible();
-
-    // Should auto-mute the video when earpiece is selected
+    const speaker = guestPage.getByRole("button", { name: "Loudspeaker" });
+    await expect(speaker).toHaveAttribute("aria-pressed", "false");
     await expect(guestPage.getByTestId("incall_videomute")).toBeDisabled();
+    const tiles = guestPage.getByTestId("videoTile");
+    const remote = tiles.filter({
+      has: guestPage.locator('video[data-source="camera"]:visible'),
+    });
+    await expect(remote).toHaveCount(1);
+    await remote.click({ trial: true });
+
+    await creatorPage.getByRole("switch", { name: "Share screen" }).click();
+    const screen = tiles.filter({
+      has: guestPage.locator('video[data-source="screenShare"]:visible'),
+    });
+    await screen.click({ trial: true });
+    const options = remote.getByRole("button", { name: "Options" });
+    await expect(options).toHaveJSProperty("tabIndex", 0);
+    await options.click({ trial: true });
+    await expect(speaker).toHaveAttribute("aria-pressed", "false");
+
+    await speaker.click();
+    await expect(speaker).toHaveAttribute("aria-pressed", "true");
+    await expect(guestPage.getByTestId("incall_videomute")).toBeEnabled();
+
+    await speaker.click();
+    await expect(speaker).toHaveAttribute("aria-pressed", "false");
+    await screen.click({ trial: true });
   },
 );

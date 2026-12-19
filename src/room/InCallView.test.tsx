@@ -7,6 +7,7 @@ Please see LICENSE in the repository root for full details.
 */
 
 import {
+  afterEach,
   beforeEach,
   describe,
   expect,
@@ -46,7 +47,10 @@ import type * as MatrixRTCSdk from "@element-hq/matrixrtc-sdk";
 import type * as PlatformModule from "../Platform";
 import { constant, type ObservableScope } from "@element-hq/matrixrtc-sdk";
 import { MediaDevicesContext } from "../MediaDevicesContext";
-import { type MediaDevices as ECMediaDevices } from "../state/MediaDevices";
+import {
+  type AudioOutputDeviceLabel,
+  type MediaDevices as ECMediaDevices,
+} from "../state/MediaDevices";
 import { AppBar } from "../AppBar";
 import { type MatrixInfo } from "./VideoPreview";
 import { ProcessorProvider } from "../tracks/TrackProcessorContext";
@@ -144,13 +148,17 @@ function createInCallView(args: CreateInCallViewArgs = {}): RenderResult & {
 } {
   const mediaDevices = args.mediaDevices ?? mockMediaDevices({});
   const muteState = mockMuteStates();
-  const { vm: baseVm, footerVm, developerSettingsVm, rtcSession } =
-    getBasicCallViewModelEnvironment(
-      [local, alice],
-      undefined,
-      mediaDevices,
-      args.callViewModelOptions,
-    );
+  const {
+    vm: baseVm,
+    footerVm,
+    developerSettingsVm,
+    rtcSession,
+  } = getBasicCallViewModelEnvironment(
+    [local, alice],
+    undefined,
+    mediaDevices,
+    args.callViewModelOptions,
+  );
   const vm = args.vmOverrides ? { ...baseVm, ...args.vmOverrides } : baseVm;
 
   rtcSession.joined = true;
@@ -201,93 +209,121 @@ describe("InCallView", () => {
   });
 
   describe("audioOutputSwitcher", () => {
-    it("is visible and can be clicked", async () => {
-      const user = userEvent.setup();
-      const switchFn = vi.fn();
-      // Create mediaDevices with a speaker and an earpiece available,
-      // with the speaker currently selected.
-      // This is needed so that the audio switcher button is visible
-      const available$ = new BehaviorSubject(
-        new Map<string, { type: "speaker" } | { type: "earpiece" }>([
-          ["speaker-id", { type: "speaker" }],
-          ["earpiece-id", { type: "earpiece" }],
-        ]),
-      );
-      const selected$ = new BehaviorSubject({
-        id: "speaker-id",
-        virtualEarpiece: false,
-      });
-
-      const mediaDevices = mockMediaDevices({
-        audioOutput: {
-          available$,
-          selected$,
-          select: switchFn,
-        },
-      });
-
-      const { getByRole } = createInCallView({ mediaDevices });
-      // The button should be visible. When current output is "speaker",
-      const audioOutputBtn = getByRole("button", { name: "Loudspeaker" });
-      expect(audioOutputBtn).toBeVisible();
-
-      await user.click(audioOutputBtn);
-
-      // Clicking the button should call select -> switchFn with the earpiece device id
-      expect(switchFn).toHaveBeenCalledWith("earpiece-id");
+    afterEach(() => {
+      platformMock.platform = "desktop";
     });
-  });
 
-  describe("in the system's floating window on mobile", () => {
-    const earpieceDevices = (): ECMediaDevices =>
-      mockMediaDevices({
-        audioOutput: {
-          available$: new BehaviorSubject(
-            new Map<string, { type: "speaker" } | { type: "earpiece" }>([
-              ["speaker-id", { type: "speaker" }],
-              ["earpiece-id", { type: "earpiece" }],
-            ]),
-          ),
-          selected$: new BehaviorSubject({
-            id: "earpiece-id",
-            virtualEarpiece: false,
-          }),
-          select: vi.fn(),
-        },
-      });
+    it.each(["android", "ios"] as const)(
+      "keeps the speaker icon when switching to handset on %s",
+      async (platform) => {
+        platformMock.platform = platform;
+        const user = userEvent.setup();
+        const switchFn = vi.fn();
+        // Create mediaDevices with a speaker and an earpiece available,
+        // with the speaker currently selected.
+        // This is needed so that the audio switcher button is visible
+        const available$ = new BehaviorSubject(
+          new Map<string, { type: "speaker" } | { type: "earpiece" }>([
+            ["speaker-id", { type: "speaker" }],
+            ["earpiece-id", { type: "earpiece" }],
+          ]),
+        );
+        const selected$ = new BehaviorSubject({
+          id: "speaker-id",
+          virtualEarpiece: false,
+        });
 
-    it("shows the call rather than the handset overlay", () => {
-      platformMock.platform = "android";
-      try {
-        const { container } = createInCallView({
-          mediaDevices: earpieceDevices(),
-          callViewModelOptions: {
-            windowSize$: constant({ width: 180, height: 320 }),
+        const mediaDevices = mockMediaDevices({
+          audioOutput: {
+            available$,
+            selected$,
+            select: switchFn,
           },
         });
-        expect(
-          container.querySelector("[data-layout]")?.getAttribute("data-layout"),
-        ).toBe("pip");
-        expect(
-          container.querySelector("[data-show]")?.getAttribute("data-show"),
-        ).toBe("false");
-      } finally {
-        platformMock.platform = "desktop";
-      }
+
+        const { getByRole } = createInCallView({ mediaDevices });
+        const audioOutputBtn = getByRole("button", {
+          name: "Loudspeaker",
+          pressed: true,
+        });
+        expect(audioOutputBtn).toBeVisible();
+        const speakerIcon = audioOutputBtn.querySelector("svg")?.innerHTML;
+        expect(speakerIcon).toBeTruthy();
+
+        await user.click(audioOutputBtn);
+
+        // Clicking the button should call select -> switchFn with the earpiece device id
+        expect(switchFn).toHaveBeenCalledWith("earpiece-id");
+        act(() => {
+          selected$.next({
+            id: "earpiece-id",
+            virtualEarpiece: platform === "ios",
+          });
+        });
+        const handset = getByRole("button", {
+          name: "Loudspeaker",
+          pressed: false,
+        });
+        expect(handset.querySelector("svg")?.innerHTML).toEqual(speakerIcon);
+        await user.click(handset);
+        expect(switchFn).toHaveBeenLastCalledWith("speaker-id");
+      },
+    );
+  });
+
+  describe("handset audio", () => {
+    afterEach(() => {
+      platformMock.platform = "desktop";
     });
 
-    it("still shows the handset overlay full screen", () => {
-      platformMock.platform = "android";
-      try {
-        const { container } = createInCallView({
-          mediaDevices: earpieceDevices(),
+    it.each(["android", "ios"] as const)(
+      "keeps the call uncovered on %s and lets the user choose loudspeaker",
+      async (platform) => {
+        platformMock.platform = platform;
+        const user = userEvent.setup();
+        const mediaDevices = handsetDevices({
+          virtualEarpiece: platform === "ios",
         });
-        expect(
-          container.querySelector("[data-show]")?.getAttribute("data-show"),
-        ).toBe("true");
-      } finally {
-        platformMock.platform = "desktop";
-      }
+        const { getByRole, queryByRole } = createInCallView({
+          mediaDevices,
+          callViewModelOptions: {
+            windowSize$: constant({ width: 390, height: 844 }),
+          },
+        });
+
+        expect(queryByRole("heading", { name: "Handset Mode" })).toBeNull();
+        expect(mediaDevices.audioOutput.select).not.toHaveBeenCalled();
+        await user.click(
+          getByRole("button", { name: "Loudspeaker", pressed: false }),
+        );
+        expect(mediaDevices.audioOutput.select).toHaveBeenCalledWith(
+          "speaker-id",
+        );
+      },
+    );
+
+    it("keeps the call uncovered even without a loudspeaker", () => {
+      platformMock.platform = "android";
+      const { queryByRole } = createInCallView({
+        mediaDevices: handsetDevices({ speaker: false }),
+      });
+      expect(queryByRole("heading", { name: "Handset Mode" })).toBeNull();
+      expect(queryByRole("button", { name: "Loudspeaker" })).toBeNull();
+    });
+
+    it("keeps the call visible in the system's floating window", () => {
+      platformMock.platform = "android";
+      const { container, queryByRole } = createInCallView({
+        mediaDevices: handsetDevices(),
+        callViewModelOptions: {
+          windowSize$: constant({ width: 180, height: 320 }),
+        },
+      });
+      expect(container.querySelector("[data-layout]")).toHaveAttribute(
+        "data-layout",
+        "pip",
+      );
+      expect(queryByRole("heading", { name: "Handset Mode" })).toBeNull();
     });
   });
 });
@@ -386,24 +422,9 @@ describe("ActiveCall", () => {
   });
 
   describe("hold and interruption banner visibility", () => {
-    it("renders remote peer hold above EarpieceOverlay in handset voice calls", () => {
-      const earpieceDevices = mockMediaDevices({
-        audioOutput: {
-          available$: new BehaviorSubject(
-            new Map<string, { type: "speaker" } | { type: "earpiece" }>([
-              ["speaker-id", { type: "speaker" }],
-              ["earpiece-id", { type: "earpiece" }],
-            ]),
-          ),
-          selected$: new BehaviorSubject({
-            id: "earpiece-id",
-            virtualEarpiece: false,
-          }),
-          select: vi.fn(),
-        },
-      });
-      const { container, getByTestId } = createInCallView({
-        mediaDevices: earpieceDevices,
+    it("shows remote hold status during handset calls", () => {
+      const { getByTestId } = createInCallView({
+        mediaDevices: handsetDevices(),
         vmOverrides: {
           remoteInterruption$: constant({
             displayName: "Alice",
@@ -411,17 +432,10 @@ describe("ActiveCall", () => {
           }),
         },
       });
-      const overlay = container.querySelector('[data-show="true"]');
       const banner = getByTestId("interruption-banner");
-      expect(overlay).not.toBeNull();
       expect(banner).toBeVisible();
       expect(banner).toHaveTextContent("Alice: Temporarily on hold");
       expect(banner.querySelector("svg")).not.toBeNull();
-      // The hold banner must follow EarpieceOverlay in DOM order (and sit on a higher z-index).
-      expect(
-        overlay!.compareDocumentPosition(banner) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
     });
 
     it("renders local hold banner with icon on the interrupted side", () => {
@@ -437,3 +451,20 @@ describe("ActiveCall", () => {
     });
   });
 });
+
+function handsetDevices({
+  virtualEarpiece = false,
+  speaker = true,
+} = {}): ECMediaDevices {
+  const available = new Map<string, AudioOutputDeviceLabel>([
+    ["earpiece-id", { type: "earpiece" }],
+  ]);
+  if (speaker) available.set("speaker-id", { type: "speaker" });
+  return mockMediaDevices({
+    audioOutput: {
+      available$: constant(available),
+      selected$: constant({ id: "earpiece-id", virtualEarpiece }),
+      select: vi.fn(),
+    },
+  });
+}

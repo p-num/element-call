@@ -94,9 +94,8 @@ const meta = {
       table: { defaultValue: { summary: "NoOutputCallback" } },
       mapping: {
         NoOutputCallback: undefined,
-        // This is inverersed (speaker<->earpice) because the switcher object stores the target output, not the current one.
-        speaker: { targetOutput: "earpiece", switch: fn() },
-        earpiece: { targetOutput: "speaker", switch: fn() },
+        speaker: { currentOutput: "speaker", switch: fn() },
+        earpiece: { currentOutput: "earpiece", switch: fn() },
       },
     },
     toggleScreenSharing: fnArgType,
@@ -328,7 +327,16 @@ export const WithAudioOutputSpeaker: Story = {
   ...Default,
   args: {
     ...Default.args,
-    audioOutputSwitcher: { targetOutput: "earpiece", switch: fn() },
+    audioOutputSwitcher: { currentOutput: "speaker", switch: fn() },
+  },
+  play: async ({ args, canvasElement }) => {
+    const speaker = within(canvasElement).getByRole("button", {
+      name: "Loudspeaker",
+      pressed: true,
+    });
+    await expect(speaker).toBeVisible();
+    await userEvent.click(speaker);
+    await expect(args.audioOutputSwitcher?.switch).toHaveBeenCalledTimes(1);
   },
 };
 
@@ -336,9 +344,29 @@ export const WithAudioOutputEarpiece: Story = {
   ...Default,
   args: {
     ...Default.args,
-    audioOutputSwitcher: { targetOutput: "speaker", switch: fn() },
+    videoEnabled: false,
+    toggleVideo: undefined,
+    toggleScreenSharing: undefined,
+    audioOutputSwitcher: { currentOutput: "earpiece", switch: fn() },
+  },
+  globals: {
+    viewport: { value: "mobile2", isRotated: false },
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+    const speaker = canvas.getByRole("button", {
+      name: "Loudspeaker",
+      pressed: false,
+    });
+    await expect(speaker).toBeVisible();
+    const camera = canvas.getByRole("switch", { name: "Start video" });
+    await expect(camera).not.toBeChecked();
+    await expect(camera).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(speaker);
+    await expect(args.audioOutputSwitcher?.switch).toHaveBeenCalledTimes(1);
   },
 };
+
 export const WithReactions: Story = {
   ...Default,
   args: {
@@ -420,7 +448,7 @@ export const MobileLayout: Story = {
     ...Default.args,
     showLogo: false,
 
-    audioOutputSwitcher: { targetOutput: "speaker", switch: fn() },
+    audioOutputSwitcher: { currentOutput: "earpiece", switch: fn() },
   },
   globals: {
     viewport: { value: "mobile2", isRotated: false },

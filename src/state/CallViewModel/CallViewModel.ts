@@ -282,6 +282,11 @@ interface LayoutScanState {
   tiles: TileStore;
 }
 
+export interface AudioOutputSwitcher {
+  currentOutput: "speaker" | "earpiece" | "other";
+  switch: () => void;
+}
+
 /**
  * The return of createCallViewModel$
  * this interface represents the root source of data for the call view.
@@ -449,21 +454,13 @@ export interface CallViewModel {
   settingsOpen$: Behavior<boolean>;
   setSettingsOpen$: Behavior<(open: boolean) => void>;
 
-  // audio routing
-  /**
-   * Whether audio is currently being output through the earpiece.
-   */
-  earpieceMode$: Behavior<boolean>;
   /**
    * Callback to toggle between the earpiece and the loudspeaker.
    *
    * This will be `null` in case the target does not exist in the list
    * of available audio outputs.
    */
-  audioOutputSwitcher$: Behavior<{
-    targetOutput: "earpiece" | "speaker";
-    switch: () => void;
-  } | null>;
+  audioOutputSwitcher$: Behavior<AudioOutputSwitcher | null>;
 
   /** Connected once, and currently not: to the homeserver, the session or the media transport. */
   reconnecting$: Behavior<boolean>;
@@ -1475,27 +1472,12 @@ export function createCallViewModel$(
   );
 
   /**
-   * Whether audio is currently being output through the earpiece.
-   */
-  const earpieceMode$ = scope.behavior<boolean>(
-    combineLatest(
-      [mediaDevices.audioOutput.available$, mediaDevices.audioOutput.selected$],
-      (available, selected) =>
-        selected !== undefined &&
-        available.get(selected.id)?.type === "earpiece",
-    ),
-  );
-
-  /**
    * Callback to toggle between the earpiece and the loudspeaker.
    *
    * This will be `null` in case the target does not exist in the list
    * of available audio outputs.
    */
-  const audioOutputSwitcher$ = scope.behavior<{
-    targetOutput: "earpiece" | "speaker";
-    switch: () => void;
-  } | null>(
+  const audioOutputSwitcher$ = scope.behavior<AudioOutputSwitcher | null>(
     combineLatest(
       [mediaDevices.audioOutput.available$, mediaDevices.audioOutput.selected$],
       (available, selected) => {
@@ -1511,7 +1493,10 @@ export function createCallViewModel$(
 
         const [id] = newSelection;
         return {
-          targetOutput: newSelectionType,
+          currentOutput:
+            selectionType === "speaker" || selectionType === "earpiece"
+              ? selectionType
+              : "other",
           switch: (): void => mediaDevices.audioOutput.select(id),
         };
       },
@@ -1739,7 +1724,6 @@ export function createCallViewModel$(
     setSettingsOpen$: setSettingsOpen$,
     edgeToEdge$,
     overflowing$,
-    earpieceMode$: earpieceMode$,
     audioOutputSwitcher$: audioOutputSwitcher$,
     reconnecting$,
     screenShareError$,

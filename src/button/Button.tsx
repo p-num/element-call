@@ -24,7 +24,6 @@ import {
   OverflowHorizontalIcon,
   OverflowVerticalIcon,
   VolumeOnSolidIcon,
-  VolumeOffSolidIcon,
 } from "@vector-im/compound-design-tokens/assets/web/icons";
 
 import styles from "./Button.module.css";
@@ -154,18 +153,15 @@ export const LoudspeakerButton: FC<LoudspeakerButtonProps> = ({
   ...props
 }) => {
   const { t } = useTranslation();
-  // if the target is the earpice, we are currently in loudspeaker mode.
-  const label = loudspeakerModeEnabled
-    ? t("settings.devices.loudspeaker")
-    : t("settings.devices.handset");
+
   return (
-    <Tooltip label={label}>
+    <Tooltip label={t("settings.devices.loudspeaker")}>
       <CpdButton
         iconOnly
-        Icon={loudspeakerModeEnabled ? VolumeOnSolidIcon : VolumeOffSolidIcon}
+        Icon={VolumeOnSolidIcon}
         {...props}
-        kind={loudspeakerModeEnabled ? "secondary" : "primary"}
-        aria-checked={loudspeakerModeEnabled}
+        kind={loudspeakerModeEnabled ? "primary" : "secondary"}
+        aria-pressed={loudspeakerModeEnabled}
       />
     </Tooltip>
   );
