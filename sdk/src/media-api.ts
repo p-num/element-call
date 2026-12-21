@@ -20,7 +20,20 @@ export type InitialMicrophonePublication =
   | { kind: "notRequested" }
   | { kind: "pending" }
   | { kind: "published" }
-  | { kind: "failed"; error: Error };
+  | { kind: "failed"; error: Error; detail?: MicrophonePublicationFailure };
+
+export interface MicrophonePublicationFailure {
+  reason:
+    | "missingPublication"
+    | "notReadable"
+    | "captureError"
+    | "aborted"
+    | "connectionState"
+    | "publishError"
+    | "rejected";
+  publication: "present" | "absent";
+  engine: "open" | "closed" | "unknown";
+}
 
 export interface AudioCaptureSettings {
   echoCancellation?: boolean;

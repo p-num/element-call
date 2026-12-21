@@ -529,6 +529,162 @@ describe("createLivekitLocalMedia", () => {
     },
   );
 
+  it("accepts a direct microphone publish that settles after the busy timer", async () => {
+    const { media, connectionMap$, localTransport$ } = setup();
+    const { connection, participant } = fakeConnection();
+    const busy = new DOMException("Input busy", "NotReadableError");
+    Object.assign(participant, { lastMicrophoneError: busy });
+    const microphone = vi.mocked(participant.setMicrophoneEnabled);
+    const publish = microphone.getMockImplementation()!;
+    const ready = Promise.withResolvers<void>();
+    microphone.mockRejectedValueOnce(busy).mockImplementationOnce(async () => {
+      await ready.promise;
+      return publish(true);
+    });
+    connectionMap$.next(mapOf(connection));
+    localTransport$.next(localTransport);
+    vi.useFakeTimers();
+    try {
+      media.setPublishing(true);
+      await vi.advanceTimersByTimeAsync(299);
+      const published = media.publish({ source: "microphone" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(media.initialMicrophonePublication$.value.kind).toBe("pending");
+      expect(microphone).toHaveBeenCalledTimes(2);
+      ready.resolve();
+      await published;
+      expect(media.initialMicrophonePublication$.value.kind).toBe("published");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "microphone",
+    "combined",
+    "still busy",
+    "rejoined",
+    "published without binding",
+    "already published",
+    "same intent",
+    "new intent",
+    "mute",
+    "leave",
+    "end",
+    "interrupt",
+    "replace",
+    "closed",
+  ])(
+    "rechecks initial microphone ownership after busy capture: %s",
+    async (scenario) => {
+      const scope = testScope();
+      const { media, connectionMap$, localTransport$, interrupted$ } = setup(
+        scope,
+        scenario === "combined"
+          ? [{ source: "microphone" }, { source: "camera" }]
+          : [{ source: "microphone" }],
+      );
+      const { connection, participant } = fakeConnection();
+      if (scenario === "already published")
+        media.setCaptureIntent({ source: "microphone" }, true);
+      const busy = new DOMException("Input busy", "NotReadableError");
+      const engine = { isClosed: false };
+      Object.assign(participant, { lastMicrophoneError: busy, engine });
+      const microphone = vi
+        .mocked(participant.setMicrophoneEnabled)
+        .mockRejectedValueOnce(busy);
+      if (scenario === "still busy") microphone.mockRejectedValueOnce(busy);
+      if (scenario === "combined")
+        vi.mocked(participant.enableCameraAndMicrophone).mockRejectedValueOnce(
+          busy,
+        );
+      connectionMap$.next(mapOf(connection));
+      localTransport$.next(localTransport);
+      vi.useFakeTimers();
+      try {
+        media.setPublishing(true);
+        await vi.advanceTimersByTimeAsync(299);
+        expect(microphone).toHaveBeenCalledOnce();
+        expect(media.initialMicrophonePublication$.value.kind).toBe("pending");
+        switch (scenario) {
+          case "same intent":
+            media.setCaptureIntent({ source: "microphone" }, true);
+            break;
+          case "new intent":
+            media.setCaptureIntent({ source: "microphone" }, false);
+            media.setCaptureIntent({ source: "microphone" }, true);
+            break;
+          case "published without binding":
+          case "already published":
+            await media.publish({ source: "microphone" });
+            break;
+          case "rejoined":
+            media.setPublishing(false);
+            await vi.advanceTimersByTimeAsync(350);
+            expect(microphone).toHaveBeenCalledOnce();
+            media.setPublishing(true);
+            break;
+          case "mute":
+            media.setCaptureIntent({ source: "microphone" }, false);
+            break;
+          case "leave":
+            media.setPublishing(false);
+            break;
+          case "end":
+            scope.end();
+            break;
+          case "interrupt":
+            interrupted$.next(true);
+            break;
+          case "replace":
+            connectionMap$.next(mapOf(fakeConnection().connection));
+            break;
+          case "closed":
+            engine.isClosed = true;
+            break;
+        }
+        await vi.advanceTimersByTimeAsync(2000);
+        const enabled = microphone.mock.calls.filter(([on]) => on);
+        if (
+          [
+            "microphone",
+            "combined",
+            "rejoined",
+            "same intent",
+            "published without binding",
+            "already published",
+          ].includes(scenario)
+        ) {
+          expect(enabled).toHaveLength(2);
+          expect(media.initialMicrophonePublication$.value.kind).toBe(
+            "published",
+          );
+          expect(media.tracks$.value?.map((t) => t.source)).toEqual([
+            "microphone",
+          ]);
+          expect(participant.enableCameraAndMicrophone).toHaveBeenCalledTimes(
+            scenario === "combined" ? 1 : 0,
+          );
+        } else if (scenario === "still busy") {
+          expect(enabled).toHaveLength(2);
+          expect(media.initialMicrophonePublication$.value).toMatchObject({
+            kind: "failed",
+            detail: { reason: "notReadable" },
+          });
+        } else {
+          expect(enabled).toHaveLength(1);
+          expect(participant.trackPublications.size).toBe(0);
+          if (scenario === "closed")
+            expect(media.initialMicrophonePublication$.value.kind).toBe(
+              "failed",
+            );
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("waits for microphone publication to resolve even when its track has already appeared", async () => {
     const { media, connectionMap$, localTransport$ } = setup();
     const { connection, participant } = fakeConnection();

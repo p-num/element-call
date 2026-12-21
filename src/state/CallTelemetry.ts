@@ -163,6 +163,7 @@ export function observeCallTelemetry(
             cause: "microphoneFailed",
             stage: "media",
             step: "mediaConnection",
+            microphone: microphone.detail,
           });
         return;
       }

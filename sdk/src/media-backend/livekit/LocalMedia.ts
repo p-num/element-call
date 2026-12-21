@@ -52,14 +52,22 @@ import {
 } from "./LivekitMemberMedia";
 import { type ParticipantSource } from "./ParticipantSource";
 import { livekitSources } from "./LivekitMediaTrack";
-import { type DesiredMedia, Publisher } from "./Publisher";
+import {
+  type DesiredMedia,
+  firstHardwareBusyRetryMs,
+  Publisher,
+} from "./Publisher";
 import { toMediaConnectionState } from "./connectionState";
 
 const captureSources = ["microphone", "camera"] as const;
 // A hung browser promise keeps its SDK lock. The deadline revokes this attempt without starting another.
 const captureRecoveryMs = 10_000;
 // Bounded automatic retries when another OS call (e.g. WhatsApp/FaceTime) is still releasing hardware.
-const hardwareBusyRetryDelaysMs = [300, 900, 1800] as const;
+const hardwareBusyRetryDelaysMs = [
+  firstHardwareBusyRetryMs,
+  900,
+  1800,
+] as const;
 
 function isTransientHardwareBusyError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -440,6 +448,14 @@ export function createLivekitLocalMedia({
         return;
       }
       clearPublisherDeadline();
+      // Losing membership revokes a pending start just like an interruption.
+      // A reused publisher won't run start() again, so resume through recovery.
+      if (
+        publisher.started &&
+        !publisher.shouldPublish &&
+        initialMicrophonePublication.value.kind === "pending"
+      )
+        requiresRecovery = true;
       publisher.start(requiresRecovery);
       void publisher.startPublishing(requiresRecovery).catch(publishFailure);
       if (requiresRecovery) recoverWanted(publisher);
@@ -452,7 +468,13 @@ export function createLivekitLocalMedia({
 
   function setCaptureIntent(request: CaptureRequest, enabled: boolean): void {
     const previous = desired.get(request.source);
-    desired.set(request.source, { request, enabled, followsIntent: true });
+    // Rebinding an unchanged On choice must not invalidate its pending start.
+    if (previous?.enabled && enabled) {
+      previous.request = request;
+      previous.followsIntent = true;
+    } else {
+      desired.set(request.source, { request, enabled, followsIntent: true });
+    }
     const publisher = publisher$.value;
     if (!enabled) {
       if (
@@ -542,10 +564,28 @@ export function createLivekitLocalMedia({
           throw new Error("Requested capture has no current publication");
       } else {
         publication =
-          (publisher?.started && !interrupted$.value
+          publisher?.started && !interrupted$.value
             ? await publisher.publish(request)
-            : undefined) ??
-          (await firstValueFrom(publication$(participant$, request.source)));
+            : undefined;
+        // A direct SDK request can take over a pending initial microphone
+        // and finish after its retry timer has yielded to this request.
+        if (
+          request.source === "microphone" &&
+          initialMicrophonePublication.value.kind === "pending" &&
+          active &&
+          publisher === publisher$.value &&
+          publisher?.shouldPublish &&
+          desired.get("microphone") === wanted &&
+          wanted.enabled &&
+          publication?.track &&
+          !publication.isMuted &&
+          participant$.value?.getTrackPublication(livekitSources.microphone) ===
+            publication
+        )
+          initialMicrophonePublication.next({ kind: "published" });
+        publication ??= await firstValueFrom(
+          publication$(participant$, request.source),
+        );
       }
       return await firstValueFrom(trackWithId$(tracks$, publication.trackSid));
     } catch (e) {

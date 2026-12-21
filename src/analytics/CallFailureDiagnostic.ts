@@ -60,6 +60,33 @@ export function callFailureDiagnostic(
   if (event.phase === "joining") {
     call.stage = String(event.stage);
     call.step = String(event.step);
+    if (event.cause === "microphoneFailed") {
+      const { microphoneFailure, microphonePublication, mediaEngine } = event;
+      if (
+        typeof microphoneFailure === "string" &&
+        [
+          "missingPublication",
+          "notReadable",
+          "captureError",
+          "aborted",
+          "connectionState",
+          "publishError",
+          "rejected",
+        ].includes(microphoneFailure)
+      )
+        call.microphoneFailure = microphoneFailure;
+      if (
+        microphonePublication === "present" ||
+        microphonePublication === "absent"
+      )
+        call.microphonePublication = microphonePublication;
+      if (
+        mediaEngine === "open" ||
+        mediaEngine === "closed" ||
+        mediaEngine === "unknown"
+      )
+        call.mediaEngine = mediaEngine;
+    }
   }
   return {
     message:

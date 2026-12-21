@@ -13,6 +13,8 @@ import {
   type LocalParticipant,
   type Room as LivekitRoom,
   ConnectionState,
+  PublishTrackError,
+  UnexpectedConnectionState,
 } from "livekit-client";
 import { BehaviorSubject, EMPTY, NEVER } from "rxjs";
 import {
@@ -39,19 +41,35 @@ import {
 import { observeCallTelemetry } from "./CallTelemetry";
 
 describe("real microphone publication telemetry", () => {
+  const captureError = new Error("private capture error");
   it.each([
     [
       new DOMException("private permission detail", "NotAllowedError"),
       "permissionRefused",
+      undefined,
     ],
-    [new Error("private publication detail"), "failed"],
+    [new Error("private publication detail"), "failed", "rejected"],
+    [captureError, "failed", "captureError"],
+    [undefined, "failed", "missingPublication"],
+    [
+      new DOMException("private device", "NotReadableError"),
+      "failed",
+      "notReadable",
+    ],
+    [new DOMException("private abort", "AbortError"), "failed", "aborted"],
+    [new PublishTrackError("private rejection", 403), "failed", "publishError"],
+    [
+      new UnexpectedConnectionState("private connection"),
+      "failed",
+      "connectionState",
+    ],
   ])(
-    "does not record connected when the actual initial publication rejects: %s",
-    async (error, outcome) => {
+    "preserves the initial microphone failure without reporting connected: %s",
+    async (error, outcome, reason) => {
       const scope = testScope();
       const room = mockMatrixRoom({});
       const session = new MockRTCSession(room);
-      const rejected = Promise.withResolvers<never>();
+      const rejected = Promise.withResolvers<undefined>();
       const microphone = vi.fn(async () => rejected.promise);
       const transport = {
         type: "livekit" as const,
@@ -62,9 +80,14 @@ describe("real microphone publication telemetry", () => {
         identity: "local-member",
         isLocal: true,
         trackPublications: new Map(),
+        engine: { isClosed: error instanceof UnexpectedConnectionState },
+        lastMicrophoneError: captureError,
         setMicrophoneEnabled: microphone,
         setCaptureAllowed: vi.fn(),
-        getTrackPublication: () => undefined,
+        getTrackPublication: () =>
+          error instanceof PublishTrackError
+            ? { trackSid: "private track" }
+            : undefined,
       } as unknown as LocalParticipant;
       const connection = {
         transport,
@@ -139,7 +162,7 @@ describe("real microphone publication telemetry", () => {
         },
       );
       const events: TelemetryEvent[] = [];
-      const reportFailure = vi.fn();
+      const reportFailure = vi.fn<(event: TelemetryEvent) => void>();
       const telemetry = new CallTelemetry({
         callKind: "dm",
         componentVersion: "test",
@@ -161,7 +184,8 @@ describe("real microphone publication telemetry", () => {
       expect(
         events.filter((event) => event.eventName === "CallJoinOutcome"),
       ).toEqual([]);
-      rejected.reject(error);
+      if (error === undefined) rejected.resolve(undefined);
+      else rejected.reject(error);
       await flushPromises();
       expect(
         events
@@ -173,10 +197,26 @@ describe("real microphone publication telemetry", () => {
         const failure = events.find(
           (event) => event.eventName === "CallFailure",
         )!;
-        expect(reportFailure).toHaveBeenCalledWith(failure);
-        expect(callFailureDiagnostic(failure)).toMatchObject({
+        expect(failure).not.toHaveProperty("microphoneFailure");
+        expect(reportFailure).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining(failure),
+        );
+        const diagnostic = callFailureDiagnostic(
+          reportFailure.mock.calls[0][0],
+        );
+        expect(diagnostic).toMatchObject({
           fingerprint: ["call-failure", "microphoneFailed", "joining"],
+          contexts: {
+            call: {
+              microphoneFailure: reason,
+              microphonePublication:
+                error instanceof PublishTrackError ? "present" : "absent",
+              mediaEngine:
+                error instanceof UnexpectedConnectionState ? "closed" : "open",
+            },
+          },
         });
+        expect(JSON.stringify(diagnostic)).not.toContain("private");
       } else expect(reportFailure).not.toHaveBeenCalled();
       scope.end();
       expect(

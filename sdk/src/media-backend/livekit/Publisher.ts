@@ -8,7 +8,9 @@ Please see LICENSE in the repository root for full details.
 import {
   type LocalTrackPublication,
   ParticipantEvent,
+  PublishTrackError,
   TrackEvent,
+  UnexpectedConnectionState,
   type Room as LivekitRoom,
   type Track,
 } from "livekit-client";
@@ -19,6 +21,7 @@ import {
   type CaptureSource,
   type InitialMicrophonePublication,
   type MediaSource,
+  type MicrophonePublicationFailure,
   type PublishRequest,
 } from "../../media-api";
 import { toMatrixRTCError } from "../../errors";
@@ -30,6 +33,9 @@ import {
   videoCaptureOptions,
   videoPublishOptions,
 } from "./publishOptions";
+
+// Match the first hardware-release interval used by interruption recovery.
+export const firstHardwareBusyRetryMs = 300;
 
 /** What the host asked to publish, kept across publishers for a reconnection. */
 export interface DesiredPublication {
@@ -307,6 +313,7 @@ export class Publisher {
   private async publishInitial(
     request: PublishRequest,
     admission: object | undefined,
+    retryBusy = true,
   ): Promise<void> {
     try {
       const publication = await this.publish(request);
@@ -322,28 +329,79 @@ export class Publisher {
         (!admission || this.captureAdmission !== admission)
       )
         return;
+      const participant = this.room.localParticipant;
+      // WebKit can reject both the combined request and its mic-only fallback
+      // in one turn. Give the input time to become available once.
+      if (
+        retryBusy &&
+        request.source === "microphone" &&
+        error instanceof DOMException &&
+        error.name === "NotReadableError" &&
+        participant.lastMicrophoneError === error &&
+        !participant.engine?.isClosed &&
+        !participant.getTrackPublication(livekitSources.microphone)
+      ) {
+        const intent = this.desired.get("microphone");
+        if (!intent?.enabled) return;
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, firstHardwareBusyRetryMs),
+        );
+        const wanted = this.desired.get("microphone");
+        if (
+          this.captureAdmission !== admission ||
+          !this.shouldPublish ||
+          !wanted?.enabled
+        )
+          return;
+        const current = participant.getTrackPublication(
+          livekitSources.microphone,
+        );
+        if (!participant.engine?.isClosed && current?.track && !current.isMuted)
+          return this.recordMicrophonePublication(current);
+        if (wanted !== intent) return;
+        if (!participant.engine?.isClosed && !current)
+          return this.publishInitial(intent.request, admission, false);
+      }
       this.logger.error(`Failed to publish the ${request.source}`, error);
       if (request.source === "microphone")
-        this.onInitialMicrophonePublication?.({
-          kind: "failed",
-          error: toMatrixRTCError(error),
-        });
+        this.failMicrophonePublication(
+          error,
+          microphoneRejection(
+            error,
+            this.room.localParticipant.lastMicrophoneError,
+          ),
+        );
     }
   }
 
   private recordMicrophonePublication(
     publication: LocalTrackPublication | undefined,
   ): void {
-    this.onInitialMicrophonePublication?.(
-      publication === undefined
-        ? {
-            kind: "failed",
-            error: toMatrixRTCError(
-              new Error("The microphone was not published"),
-            ),
-          }
-        : { kind: "published" },
-    );
+    if (publication === undefined)
+      this.failMicrophonePublication(
+        new Error("The microphone was not published"),
+        "missingPublication",
+      );
+    else this.onInitialMicrophonePublication?.({ kind: "published" });
+  }
+
+  private failMicrophonePublication(
+    error: unknown,
+    reason: MicrophonePublicationFailure["reason"],
+  ): void {
+    const participant = this.room.localParticipant;
+    const closed = participant.engine?.isClosed;
+    this.onInitialMicrophonePublication?.({
+      kind: "failed",
+      error: toMatrixRTCError(error),
+      detail: {
+        reason,
+        publication: participant.getTrackPublication(livekitSources.microphone)
+          ? "present"
+          : "absent",
+        engine: closed === undefined ? "unknown" : closed ? "closed" : "open",
+      },
+    });
   }
 
   /** Publishes one request and resolves with its publication once LiveKit has it. */
@@ -474,4 +532,19 @@ export class Publisher {
     if (this.room.getActiveDevice("audiooutput") === deviceId) return;
     await this.room.switchActiveDevice("audiooutput", deviceId);
   }
+}
+
+function microphoneRejection(
+  error: unknown,
+  lastCaptureError: Error | undefined,
+): MicrophonePublicationFailure["reason"] {
+  if (error instanceof DOMException) {
+    if (error.name === "NotReadableError") return "notReadable";
+    if (error.name === "AbortError") return "aborted";
+  }
+  if (lastCaptureError !== undefined && lastCaptureError === error)
+    return "captureError";
+  if (error instanceof UnexpectedConnectionState) return "connectionState";
+  if (error instanceof PublishTrackError) return "publishError";
+  return "rejected";
 }
