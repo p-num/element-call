@@ -5,7 +5,15 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   BrowserClient,
   defaultStackParser,
@@ -103,6 +111,51 @@ describe("pinned SDK handled-call wire boundary", () => {
     expect(JSON.stringify(sent)).not.toMatch(
       /private-|trace|baggage|attachment|user|breadcrumb|sdkProcessingMetadata/,
     );
+  });
+
+  it("keeps only bounded microphone evidence on the original warning", async () => {
+    const sent: Envelope[] = [];
+    const reporter = createCallDiagnosticReporter(
+      config(() => true),
+      memoryTransport(sent),
+    );
+    assert.isDefined(reporter);
+    const event = {
+      ...failure(),
+      cause: "microphoneFailed",
+      callKind: "group",
+      stage: "media",
+      step: "mediaConnection",
+      microphoneFailure: "notReadable",
+      microphonePublication: "present",
+      mediaEngine: "open",
+      message: "private-device",
+    };
+    reporter.capture(event, () => true);
+    reporter.capture({ ...event, microphoneFailure: "rejected" }, () => true);
+    reporter.capture(
+      {
+        ...event,
+        attemptId: crypto.randomUUID(),
+        microphoneFailure: "private-message",
+        microphonePublication: "private-track",
+        mediaEngine: "private-engine",
+      },
+      () => true,
+    );
+    await reporter.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent[0][1][0][1]).toMatchObject({
+      fingerprint: ["call-failure", "microphoneFailed", "joining"],
+      contexts: {
+        call: {
+          microphoneFailure: "notReadable",
+          microphonePublication: "present",
+          mediaEngine: "open",
+        },
+      },
+    });
+    expect(JSON.stringify(sent)).not.toContain("private-");
   });
 
   it("drops the SDK's internal captureException retry when an ambient processor throws", async () => {

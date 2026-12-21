@@ -5,8 +5,10 @@ SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
 Please see LICENSE in the repository root for full details.
 */
 
-import { type CorrelationUpdate } from "./ParticipationGraph";
+import { type MicrophonePublicationFailure } from "@element-hq/matrixrtc-sdk";
 import { Subject } from "rxjs";
+
+import { type CorrelationUpdate } from "./ParticipationGraph";
 
 export type CallPhase =
   | "initiation"
@@ -53,6 +55,7 @@ export type FailureCause =
   | "other";
 export type Failure = {
   cause: FailureCause;
+  microphone?: MicrophonePublicationFailure;
   stage: "homeserver" | "media";
   step:
     | "transportDiscovery"
@@ -250,7 +253,19 @@ export class CallTelemetry {
         : {}),
     };
     this.options.track(event);
-    if (this.isCurrent()) this.options.reportFailure?.(event);
+    if (this.isCurrent()) {
+      const microphone = failure.microphone;
+      this.options.reportFailure?.(
+        microphone
+          ? {
+              ...event,
+              microphoneFailure: microphone.reason,
+              microphonePublication: microphone.publication,
+              mediaEngine: microphone.engine,
+            }
+          : event,
+      );
+    }
     if (this.connectedAt === undefined)
       this.track("CallJoinOutcome", { outcome: "failed" });
     this.lifecycle(
